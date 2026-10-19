@@ -1,0 +1,20 @@
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "C901", "PLR0915"]
+ignore = ["E501", "F401", "F841"]
+
+[lint.mccabe]
+max-complexity = 15
+
+[lint.pylint]
+max-statements = 150
+
+[lint.per-file-ignores]
+"smart_locker/sync/source_import.py" = ["C901"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"

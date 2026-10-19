@@ -1,0 +1,1542 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Smart Locker",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/dashboard": {
+      "get": {
+        "summary": "Serve Dashboard",
+        "description": "Serve the public dashboard at the documented ``/dashboard`` URL.\n\nThe frontend is mounted via ``StaticFiles(html=True)``, which maps a\ndirectory to its ``index.html`` but does NOT map a bare name to\n``<name>.html`` \u2014 so ``/dashboard`` would otherwise 404 while only\n``/dashboard.html`` worked. This route makes the user-facing URL printed in\nthe README/GUIDE resolve correctly. Registered before the static mount, so\nit takes priority.\n\nReturns:\n    FileResponse: the dashboard HTML page.",
+        "operationId": "serve_dashboard_dashboard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config": {
+      "get": {
+        "summary": "Public Config",
+        "description": "Site overlay for the kiosk and dashboard (no auth).\n\nReturns the display noun for the locker join key. Storage and JSON still\nuse ``pm_number``. Excel header extras are not needed in the browser.\n\nReturns:\n    dict: ``asset_label`` from ``SMART_LOCKER_ASSET_LABEL``, the borrow\n    limit, and the calibration due-soon window in days.",
+        "operationId": "public_config_api_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Public Config Api Config Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "Health",
+        "description": "Liveness/health probe (no auth) for remote, hands-off monitoring.\n\nReturns a small JSON snapshot a remote operator can open in any browser \u2014\nno SSH, no Linux \u2014 to confirm the appliance is alive and see at a glance\nwhether the database answers, the NFC reader is running, when the last\nsource sync ran, and whether Location write-back last succeeded. Every\nprobe is individually guarded so this endpoint can NEVER raise and take\nthe server down; it always returns HTTP 200, and the ``status`` field is\n``\"ok\"`` or ``\"degraded\"``.\n\nReturns:\n    dict: status, uptime, database/reader liveness, last-sync, and\n    last-writeback snapshots.",
+        "operationId": "health_api_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Health Api Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "summary": "Sse Events",
+        "description": "Server-Sent Events stream for NFC and session events.\n\nLoopback only (kiosk Chromium). A LAN EventSource must not observe\nauth_success or other session identity. Each client gets its own\nqueue so a second EventSource cannot steal events from the kiosk.\nKeepalive comments every 15 seconds.\n\nReturns:\n    StreamingResponse: An SSE text/event-stream response.\n\nRaises:\n    HTTPException: 403 if the client is not loopback; 503 if the\n        app context is not ready.",
+        "operationId": "sse_events_api_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dev/status": {
+      "get": {
+        "summary": "Dev Status",
+        "description": "Report whether the no-hardware simulation harness is active.\n\nAlways present, but only reports True when the fake reader is the running\nreader. The kiosk UI calls this to decide whether to show the simulated-tap\ncontrol; production always reports inactive.\n\nReturns:\n    dict: ``fake_reader`` (bool) and ``default_uid_set`` (bool).",
+        "operationId": "dev_status_api_dev_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dev/tap": {
+      "post": {
+        "summary": "Dev Tap",
+        "description": "Inject a simulated card tap (simulation mode only).\n\nEnqueues a ``CardEvent(INSERTED)`` so the normal NFC bridge runs exactly as\nfor a real tap \u2014 work-card login/logout, device-tag auto-intent, or a\npending registration / tag-bind intercept. The UID is never logged.\nWhen the fake reader is on, the caller must be loopback so a LAN host\ncannot inject taps.\n\nArgs:\n    request: Incoming ASGI request (loopback check; not X-Forwarded-For).\n    body: TapRequest with an optional ``uid`` (falls back to the\n        ``SMART_LOCKER_FAKE_DEFAULT_UID`` env var).\n\nReturns:\n    dict: ``{\"ok\": True}`` once the event is queued.\n\nRaises:\n    HTTPException: 404 if simulation mode is off; 403 if not loopback;\n        400 if no UID is available.",
+        "operationId": "dev_tap_api_dev_tap_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/session": {
+      "get": {
+        "summary": "Get Session Status",
+        "description": "Check current session state (kiosk Chromium / loopback only).\n\nLAN browsers must not hitchhike the process-global kiosk identity.\n\nReturns:\n    dict: ``{\"active\": bool, \"user\": dict|None, \"overlay\": bool}`` with\n          user id, name, and role if a session is active. ``overlay`` is\n          True while the hidden admin / Register Device UI owns auto-intent.",
+        "operationId": "get_session_status_api_session_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/session/end": {
+      "post": {
+        "summary": "End Session",
+        "description": "End the current session (End Session button).\n\nTerminates the active session and pushes a ``session_ended`` SSE event\nso that all connected clients are notified.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True}``.",
+        "operationId": "end_session_api_session_end_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/session/touch": {
+      "post": {
+        "summary": "Touch Session",
+        "description": "Reset the inactivity timer (called on any UI interaction).\n\nThe ``require_session`` dependency already calls ``touch()`` \u2014 this\nendpoint exists so the frontend can explicitly ping the session.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True}``.",
+        "operationId": "touch_session_api_session_touch_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices": {
+      "get": {
+        "summary": "List Devices",
+        "description": "List tagged locker devices with borrower info for the kiosk UI.\n\nThe borrow and return grids show only units that have a sticker bound,\nplus any unit currently out on loan so an unbind cannot strand it \u2014 a\nregistered row without a tag otherwise stays on the admin manage list\n(``GET /api/admin/devices``) until a sticker is bound. The current\nuser's own borrowed devices show ``\"You\"`` as the borrower.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    list[dict]: One dict per listed device with id, name, status,\n                borrower_name, etc.",
+        "operationId": "list_devices_api_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices": {
+      "get": {
+        "summary": "List Admin Devices",
+        "description": "Every locker unit for the admin manage list (bind, unbind, slot).\n\nUnlike the kiosk ``GET /api/devices`` \u2014 which feeds the borrow/return\ngrids \u2014 this feed includes rows with no sticker yet: binding one is\nwhat the list is for. Same record shape plus the internal ``id`` the\nbind-tag endpoints key on.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    list[dict]: One dict per locker device, ordered by name.\n\nRaises:\n    HTTPException: 403 if not admin.",
+        "operationId": "list_admin_devices_api_admin_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/registerable": {
+      "get": {
+        "summary": "List Registerable Devices",
+        "description": "Excel catalog rows the kiosk Register Device screen can offer (admin).\n\nEvery source row with a non-empty equipment id that is not already a\nlocker device, sorted by name \u2014 the add-step picker filters this list.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    list[dict]: ``pm_number``, ``name``, ``manufacturer``, ``model``\n        per eligible row.\n\nRaises:\n    HTTPException: 403 if not admin, 400 if the source path is unset,\n        503 when the workbook is missing or unreadable.",
+        "operationId": "list_registerable_devices_api_admin_devices_registerable_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/borrow": {
+      "post": {
+        "summary": "Borrow Device",
+        "description": "Borrow a device by ID.\n\nDelegates to ``LockerService.borrow_device`` which enforces the per-user\nborrow limit and device availability constraints.\n\nArgs:\n    device_id: Primary key of the device to borrow.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": bool, \"message\": str}``.",
+        "operationId": "borrow_device_api_devices__device_id__borrow_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/return": {
+      "post": {
+        "summary": "Return Device",
+        "description": "Return a device by ID.\n\nDelegates to ``LockerService.return_device`` which checks borrower\nownership (admins may return on behalf of other users).\n\nArgs:\n    device_id: Primary key of the device to return.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": bool, \"message\": str}``.",
+        "operationId": "return_device_api_devices__device_id__return_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/devices/{device_id}/transfer": {
+      "post": {
+        "summary": "Transfer Device",
+        "description": "Transfer responsibility for a borrowed device to the current user.\n\nDelegates to ``LockerService.transfer_device`` which records a return for\nthe original borrower, a borrow for the new user, and triggers the Excel\nLocation write-back. The device stays borrowed; only the current holder\nchanges.\n\nArgs:\n    device_id: Primary key of the device to transfer.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": bool, \"message\": str}``.",
+        "operationId": "transfer_device_api_devices__device_id__transfer_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/register": {
+      "post": {
+        "summary": "Start Registration",
+        "description": "Begin self-registration: validate name against approved list, await NFC tap.\n\nThe submitted name must exist in the ``registrants`` table (populated from\nthe \"Location\" column during source Excel import). If the name\nis not found, the request is rejected with 403 \u2014 the user must contact an\nadmin for manual registration. Creates a ``PendingRegistration`` that the\nNFC bridge loop will detect on the next card tap.\n\nArgs:\n    body: Request body with the user's display name.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str}``.\n\nRaises:\n    HTTPException: 503 if system not ready, 409 if session active,\n                   403 if name not in approved registrants list.",
+        "operationId": "start_registration_api_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/register/cancel": {
+      "post": {
+        "summary": "Cancel Registration",
+        "description": "Cancel a pending self-registration.\n\nClears the pending registration state so the next card tap will not\ntrigger enrollment. Does not clear a dashboard-armed device-tag\nbind. Loopback-only so a LAN client cannot cancel a kiosk or dashboard bind.\n\nReturns:\n    dict: ``{\"success\": True, \"cancelled\": bool}`` \u2014 ``cancelled`` is\n          True if a registration (or kiosk bind) was actually pending.\n\nRaises:\n    HTTPException: 503 if system not ready; 403 if not loopback.",
+        "operationId": "cancel_registration_api_register_cancel_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registrants": {
+      "get": {
+        "summary": "Get Registrants",
+        "description": "Return the list of approved names available for self-registration.\n\nReads the ``registrants`` table (populated from the \"Location\"\ncolumn during source Excel import) and filters out names that already have\nan active User record \u2014 those people are already registered and do not need\nto appear in the selection list. No session required; this is a public\nendpoint called from the idle/registration screen.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``{\"names\": list[str]}`` \u2014 alphabetically sorted list of names\n          that have not yet registered.",
+        "operationId": "get_registrants_api_registrants_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/session": {
+      "post": {
+        "summary": "Start Admin Session",
+        "description": "Start a backend session for the admin panel (triggered by 5x clock tap).\n\nKiosk-local only (loopback). The hidden admin panel on the kiosk UI allows\nphysical-access admin control without an NFC card. This endpoint finds the\nfirst active admin user in the database and creates a real backend session\nso that subsequent API calls (borrow, return, sync, etc.) pass the\n``require_session`` check.\n\n``overlay=true`` (the default) blocks auto-intent on device tags while the\nadmin panel is open. If a session is already active, only the overlay flag\nis updated (the logged-in user is not replaced). Overlay is not\nauthentication; LAN callers are refused even when an admin row exists.\n\nArgs:\n    overlay: When True, device-tag taps do not borrow/return. Pass False\n        after jumping to the kiosk Borrow/Return screens.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``{\"success\": True, \"user\": {\"id\", \"name\", \"role\"}}`` with the\n          admin user whose session was created.\n\nRaises:\n    HTTPException: 403 if not loopback, 503 if system not ready, 404 if\n                   no active admin users exist in the database.",
+        "operationId": "start_admin_session_api_admin_session_post",
+        "parameters": [
+          {
+            "name": "overlay",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Overlay"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/register": {
+      "post": {
+        "summary": "Start Admin Registration",
+        "description": "Begin admin-initiated manual registration for a user.\n\nUnlike the self-service ``POST /api/register``, this endpoint does NOT\nvalidate the name against the registrants table \u2014 the admin can register\nanyone with any name. It also does NOT reject the request when a session\nis active (the admin is already logged in). The NFC bridge loop will\nenroll the next card tap as a new user with the provided name.\n\nUse case: when someone's name is not in the source Excel and they\ncannot self-register, an admin uses the \"Register User\" button in the\nadmin panel to manually enroll them.\n\nArgs:\n    body: Request body with the user's display name.\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str}``.\n\nRaises:\n    HTTPException: 503 if system not ready, 403 if caller is not admin.",
+        "operationId": "start_admin_registration_api_admin_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/register": {
+      "post": {
+        "summary": "Register Locker Device",
+        "description": "Create a locker row from Excel catalog (PM + slot) and arm NFC bind.\n\nLooks up the PM in ``device-list.xlsx``, copies catalog fields, assigns the\nchosen slot, then waits for the sticker tap (same window as bind-tag).\n\nArgs:\n    body: PM number and locker slot.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``success``, ``device_id``, ``name``, ``pm_number``, ``locker_slot``.\n\nRaises:\n    HTTPException: 503 if not ready / share down, 403 if not admin,\n        400 if source path unset, 404 if PM unknown, 409 if PM already registered.",
+        "operationId": "register_locker_device_api_admin_devices_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/{device_id}/slot": {
+      "post": {
+        "summary": "Set Device Slot",
+        "description": "Move an existing locker device to a different (possibly shared) slot (admin).\n\nArgs:\n    device_id: Primary key of the locker device.\n    body: New slot number.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"locker_slot\": int}``.\n\nRaises:\n    HTTPException: 403 if not admin, 404 if missing.",
+        "operationId": "set_device_slot_api_admin_devices__device_id__slot_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSlotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/{device_id}/bind-tag": {
+      "post": {
+        "summary": "Start Device Tag Bind",
+        "description": "Start a 60s window to bind the next NFC insert to this device (admin).\n\nDoes not create a device. The next sticker tap binds ``tag_hmac`` on this\nrow (re-bind replaces). A work card or another device's tag fails the bind.\n\nArgs:\n    device_id: Primary key of the locker device to bind.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str}``.\n\nRaises:\n    HTTPException: 503 if system not ready, 403 if not admin, 404 if\n        the device does not exist.",
+        "operationId": "start_device_tag_bind_api_admin_devices__device_id__bind_tag_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/{device_id}/unbind-tag": {
+      "post": {
+        "summary": "Unbind Device Tag",
+        "description": "Clear the NFC sticker HMAC on a device (admin).\n\nArgs:\n    device_id: Primary key of the locker device to unbind.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True}``.\n\nRaises:\n    HTTPException: 403 if not admin, 404 if the device does not exist.",
+        "operationId": "unbind_device_tag_api_admin_devices__device_id__unbind_tag_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/sync-source": {
+      "post": {
+        "summary": "Trigger Source Sync",
+        "description": "Manually trigger source Excel import then Location write-back (admin only).\n\nReads the device catalog spreadsheet and updates catalog fields on locker\ndevices already in SQLite. After the import, locker locations are written\nback into Location. Only users with ADMIN role may invoke this.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: Import summary with ``imported``, ``updated``, ``unchanged``,\n          and ``errors`` counts.\n\nRaises:\n    HTTPException: 403 if not admin, 400 if source path not configured.",
+        "operationId": "trigger_source_sync_api_admin_sync_source_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/sync-preview": {
+      "post": {
+        "summary": "Preview Source Sync",
+        "description": "Preview the source import diff without writing anything (admin only).\n\nRuns the import in dry-run mode so the admin sees how many locker PMs\nwould be updated, left unchanged, or skipped (not in the locker) before\ncommitting. Sync never inserts locker rows.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``imported`` (would-add), ``updated`` (would-change),\n          ``unchanged``, ``skipped`` (non-locker), and ``errors`` counts.\n\nRaises:\n    HTTPException: 403 if not admin, 400 if source path not configured.",
+        "operationId": "preview_source_sync_api_admin_sync_preview_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/sync-status": {
+      "get": {
+        "summary": "Get Sync Status",
+        "description": "Return the most recent source-import outcome (admin only).\n\nPowers the dashboard \"last synced \u2026\" line. Reports when the last import\nran, what triggered it (startup/interval/watch/manual), the\nper-category counts, and whether it succeeded. Includes ``at_local``\nand ``ago`` for the admin footer clock.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: The last-sync snapshot (``at`` is null if no import has run yet).\n\nRaises:\n    HTTPException: 403 if not admin.",
+        "operationId": "get_sync_status_api_admin_sync_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/export-excel": {
+      "get": {
+        "summary": "Export Excel",
+        "description": "Download the full database as an Excel workbook (admin only).\n\nGenerates a three-sheet ``.xlsx`` file (Devices, Transactions, Users) in\nmemory and returns it as an HTTP file download. No file is written to disk,\nso there are no Windows file-locking issues.\n\nArgs:\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    Response: Binary ``.xlsx`` content with ``Content-Disposition: attachment``\n              header so the browser triggers a file download.\n\nRaises:\n    HTTPException: 403 if the caller is not an admin.",
+        "operationId": "export_excel_api_admin_export_excel_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/update-status": {
+      "get": {
+        "summary": "Get Update Status",
+        "description": "Return the last/in-progress software-update outcome (admin only).\n\nReads the small JSON marker that ``deploy/install/update.sh`` writes to\n``logs/update-status.json`` so the admin panel can show update progress and\nthe result (success / rolled_back / failed) without any SSH access.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{state, message, version, at, current_version}`` \u2014 ``state`` is\n          ``idle`` when no update has ever run.\n\nRaises:\n    HTTPException: 403 if not admin.",
+        "operationId": "get_update_status_api_admin_update_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/update": {
+      "post": {
+        "summary": "Trigger Update",
+        "description": "Launch the safe software-update script out-of-process (admin only).\n\nBacks the admin-panel \"Software Update\" button. The update itself is applied by\n``deploy/install/update.sh``, which finds an unpacked ``locker-updates`` tree\n(USB first, then ``$APP_DIR/locker-updates``), snapshots the DB + code, swaps\nin the new version, migrates, restarts the service, health-checks, and\nAUTO-ROLLS-BACK on failure \u2014 so a bad update self-reverts on a box no one is\nstanding next to.\n\nThe script restarts the very systemd service that hosts this request, so it\nmust run in its OWN cgroup; we launch it as a transient ``systemd-run`` unit\nso the restart cannot kill the updater mid-apply. On a non-Pi/dev host (no\n``systemd-run``, or the script is absent) this returns 503 with a clear\nmessage rather than pretending to update.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"started\": True, \"message\": ...}`` once the updater is launched.\n\nRaises:\n    HTTPException: 403 if not admin; 503 if updates aren't runnable here;\n                   500 if the updater unit could not be launched.",
+        "operationId": "trigger_update_api_admin_update_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/stop-system": {
+      "post": {
+        "summary": "Admin Stop System",
+        "description": "Stop the whole locker system (admin only): Chromium, then the service.\n\nThe reply goes out first; a background task then SIGTERMs the kiosk\nbrowser and runs ``sudo -n /usr/bin/systemctl stop smart-locker``. An\nexplicit ``systemctl stop`` stays stopped \u2014 ``Restart=always`` does not\nbring the service back, and nothing runs until the next boot. On a\nWindows/dev host (no systemctl) this returns 503.\n\n``/api/admin/exit-kiosk`` is kept as an alias so a cached older kiosk\npage still works after an update.\n\nArgs:\n    background_tasks: FastAPI post-response task runner.\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"ok\": True, \"message\": ...}`` \u2014 the stop then follows.\n\nRaises:\n    HTTPException: 403 if not admin; 503 if systemd is absent.",
+        "operationId": "admin_stop_system_api_admin_stop_system_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/shutdown": {
+      "post": {
+        "summary": "Admin Shutdown",
+        "description": "Power off the Raspberry Pi (admin only).\n\nRuns ``sudo -n /usr/bin/systemctl poweroff``. On a Windows/dev host this\nreturns 503. A missing sudoers rule returns 500 with a hint to run\n``apply-sudoers.sh``.\n\nArgs:\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"ok\": True, \"message\": ...}`` once poweroff has been requested.\n\nRaises:\n    HTTPException: 403 if not admin; 503 if systemd is absent; 500 if\n                   sudo/systemctl refused.",
+        "operationId": "admin_shutdown_api_admin_shutdown_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kiosk/display": {
+      "post": {
+        "summary": "Kiosk Display Heartbeat",
+        "description": "Record the screen the kiosk is showing (loopback / kiosk Chromium).\n\nThe dashboard Display tab polls this snapshot. This endpoint does not\nchange kiosk navigation. A missing AppContext is a no-op, not a 500.\n\nArgs:\n    body: Screen id from the kiosk (``idle``, ``main-menu``, ``borrow``, \u2026).\n\nReturns:\n    dict: ``ok`` true after the id is stored (or skipped).",
+        "operationId": "kiosk_display_heartbeat_api_kiosk_display_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KioskDisplayBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Kiosk Display Heartbeat Api Kiosk Display Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/display": {
+      "get": {
+        "summary": "Dashboard Display",
+        "description": "Public snapshot of what the kiosk is showing.\n\nReturns:\n    dict: ``screen`` id, human ``label``, and ``occupied`` (session\n        active, without naming the user).",
+        "operationId": "dashboard_display_api_dashboard_display_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Display Api Dashboard Display Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/inventory": {
+      "get": {
+        "summary": "Dashboard Inventory",
+        "description": "Public company catalog from the live Excel file (not SQLite).\n\nShare down or an unreadable workbook is HTTP 503 so the Inventory tab\ncan error while the Locker tab still uses ``/api/dashboard/devices``.\n``in_locker`` marks PMs that already have a SQLite locker row so the\nInventory tab does not offer owner edit for them.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per Excel PM row.\n\nRaises:\n    HTTPException: 503 when the catalog path is empty or unreadable.",
+        "operationId": "dashboard_inventory_api_dashboard_inventory_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/devices": {
+      "get": {
+        "summary": "Dashboard Devices",
+        "description": "Public locker inventory for the dashboard Locker tab.\n\nSQLite devices only (admin-registered locker rows). Unlike\nthe kiosk ``GET /api/devices`` endpoint, this requires no active session.\nDevices are sorted by locker slot then name.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per locker device with status fields and\n                ``has_tag`` (bool). Sensitive fields (internal IDs,\n                image paths, ``tag_hmac``) are excluded.",
+        "operationId": "dashboard_devices_api_dashboard_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/owners": {
+      "get": {
+        "summary": "Dashboard Owners",
+        "description": "Names for the owner-edit dropdown (public).\n\nCombines the in-locker token, registered users, and registrant names\nso the Inventory owner dialog can offer the same list plus free text.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``names`` (list of strings) and ``in_locker_token``.",
+        "operationId": "dashboard_owners_api_dashboard_owners_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/owner": {
+      "post": {
+        "summary": "Dashboard Set Owner",
+        "description": "Change owner for one non-locker PM (public).\n\nWrites the catalog Excel Location cell. Locker devices are refused\n(owner stays with kiosk borrow/return). Does not insert locker rows.\n\nArgs:\n    body: PM number and new owner text.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``pm_number``, ``owner``, ``locker``.\n\nRaises:\n    HTTPException: 400 empty PM; 404 PM not in Excel; 409 locker PM;\n                   503 share down.",
+        "operationId": "dashboard_set_owner_api_dashboard_owner_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerEditBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/bind-tag": {
+      "post": {
+        "summary": "Dashboard Bind Tag",
+        "description": "Arm a 60s NFC bind window for one locker PM.\n\nPublic, but does not create a kiosk admin session. Refuses while a\nkiosk user is logged in or a non-expired bind/registration already owns\nthe reader. Does not drop an in-progress kiosk enroll.\n\nArgs:\n    body: PM number of an existing locker device.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``pm_number``, ``name``.\n\nRaises:\n    HTTPException: 503 if not ready; 409 if a session or pending window\n        is active; 404 if the PM is not a locker device.",
+        "operationId": "dashboard_bind_tag_api_dashboard_bind_tag_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagActionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/unbind-tag": {
+      "post": {
+        "summary": "Dashboard Unbind Tag",
+        "description": "Clear the NFC sticker HMAC on one locker PM.\n\nPublic. Also clears an armed bind window so the next tap is not re-bound.\n\nArgs:\n    body: PM number of an existing locker device.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``pm_number``.\n\nRaises:\n    HTTPException: 404 if the PM is not a locker device.",
+        "operationId": "dashboard_unbind_tag_api_dashboard_unbind_tag_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagActionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/transactions": {
+      "get": {
+        "summary": "Dashboard Transactions",
+        "description": "Transaction history for the network dashboard (public).\n\nReturns the most recent 500 borrow/return transactions in reverse\nchronological order.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per transaction with timestamp, user, device,\n                type, performed-by (for admin returns), and notes.",
+        "operationId": "dashboard_transactions_api_dashboard_transactions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users": {
+      "get": {
+        "summary": "Dashboard Users",
+        "description": "Registered-users list for the network dashboard (public).\n\nReturns all registered users with their role and registration date.\nSensitive fields (uid_hmac, encrypted_card_uid) are never included.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per user with id, display name, role, active\n                status, and registration timestamp.",
+        "operationId": "dashboard_users_api_dashboard_users_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/{user_id}/name": {
+      "post": {
+        "summary": "Dashboard Rename User",
+        "description": "Rename one registered user (public dashboard).\n\nOnly the display name changes \u2014 role, card, and active flag are never\ntouched. SQLite commits before Location write-back is scheduled so a\nworkbook outage cannot fail the rename; a borrowed unit's Location cell\npicks up the new name on the next scheduled write.\n\nArgs:\n    user_id: Primary key of the user.\n    body: New display name (trimmed; 1..100 chars).\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``display_name``.\n\nRaises:\n    HTTPException: 422 empty/over-100 name; 404 unknown id; 409 duplicate\n        (case-insensitive) name held by another user.",
+        "operationId": "dashboard_rename_user_api_dashboard_users__user_id__name_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserRenameBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/{user_id}/role": {
+      "post": {
+        "summary": "Dashboard Set User Role",
+        "description": "Change one registered user's role (public dashboard).\n\nOnly ``role`` changes \u2014 display name, card, active flag, loans, and\nhistory are never touched. Setting the role the user already has is a\nno-op 200. Demoting the last ACTIVE admin is refused so the locker\nalways keeps someone who can open the admin panel.\n\nArgs:\n    user_id: Primary key of the user.\n    body: New role \u2014 ``\"admin\"`` or ``\"user\"``.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``role``.\n\nRaises:\n    HTTPException: 422 role not admin/user; 404 unknown id; 409 last\n        active admin demotion.",
+        "operationId": "dashboard_set_user_role_api_dashboard_users__user_id__role_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserRoleBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/{user_id}/remove": {
+      "post": {
+        "summary": "Dashboard Remove User",
+        "description": "Soft-remove one registered user (public dashboard).\n\nSets ``is_active=False`` only \u2014 card, history, and every SQL row are\npreserved, so audit trails and loan records stay intact. Refused when the\nuser is the last active admin (someone must keep admin access) or holds a\nborrowed unit (return first). Already-inactive is an idempotent 200.\n\nArgs:\n    user_id: Primary key of the user.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``removed``.\n\nRaises:\n    HTTPException: 404 unknown id; 409 last active admin or outstanding\n        borrowed device.",
+        "operationId": "dashboard_remove_user_api_dashboard_users__user_id__remove_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/register": {
+      "post": {
+        "summary": "Dashboard Arm User Registration",
+        "description": "Arm a 60 s physical-card enrollment window from the dashboard.\n\nNo user row is created here \u2014 a real work card must be tapped on the\nlocker's own reader within the window. The opaque ``enrollment_id`` is\nthe public status/cancel token for exactly this window.\n\nArgs:\n    body: Display name (trimmed; 1..100 chars).\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``enrollment_id``, ``expires_in``.\n\nRaises:\n    HTTPException: 422 invalid/duplicate-able name shape; 409 on a live\n        kiosk session or any pending NFC window; 503 context absent.",
+        "operationId": "dashboard_arm_user_registration_api_dashboard_users_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserRegisterBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/register/{token}": {
+      "get": {
+        "summary": "Dashboard Registration Status",
+        "description": "Poll a dashboard-armed enrollment window by its opaque token.\n\nArgs:\n    token: The ``enrollment_id`` returned by the arm POST.\n\nReturns:\n    dict: ``state`` (pending/success/failed/cancelled), ``message``,\n          ``user_id`` when enrolled. An expired pending window is\n          reported as failed and cleared \u2014 only its own matching window.\n\nRaises:\n    HTTPException: 503 context absent; 404 unknown or superseded token.",
+        "operationId": "dashboard_registration_status_api_dashboard_users_register__token__get",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/register/{token}/cancel": {
+      "post": {
+        "summary": "Dashboard Registration Cancel",
+        "description": "Cancel a dashboard-armed enrollment window by its token.\n\nOnly clears the window that carries exactly this token \u2014 a newer window\nor a kiosk-armed pending is never cancelled by it. A finished window\nreturns its final state (idempotent).\n\nArgs:\n    token: The ``enrollment_id`` returned by the arm POST.\n\nReturns:\n    dict: current ``state`` of the addressed window.\n\nRaises:\n    HTTPException: 503 context absent; 404 unknown or newer token.",
+        "operationId": "dashboard_registration_cancel_api_dashboard_users_register__token__cancel_post",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "KioskDisplayBody": {
+        "properties": {
+          "screen": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Screen"
+          }
+        },
+        "type": "object",
+        "required": [
+          "screen"
+        ],
+        "title": "KioskDisplayBody",
+        "description": "Kiosk heartbeat of the screen currently shown on the Riverdi."
+      },
+      "OwnerEditBody": {
+        "properties": {
+          "pm_number": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Pm Number"
+          },
+          "owner": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Owner",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "pm_number"
+        ],
+        "title": "OwnerEditBody",
+        "description": "Dashboard owner change for one non-locker catalog PM."
+      },
+      "RegisterDeviceRequest": {
+        "properties": {
+          "pm_number": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Pm Number"
+          },
+          "locker_slot": {
+            "type": "integer",
+            "maximum": 48.0,
+            "minimum": 1.0,
+            "title": "Locker Slot"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pm_number",
+          "locker_slot"
+        ],
+        "title": "RegisterDeviceRequest",
+        "description": "Admin Register Device: PM from Excel plus a free locker slot."
+      },
+      "RegisterRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "RegisterRequest",
+        "description": "Request body for the self-registration endpoint.\n\nValidates that the display name is between 1 and 100 characters."
+      },
+      "SetSlotRequest": {
+        "properties": {
+          "locker_slot": {
+            "type": "integer",
+            "maximum": 48.0,
+            "minimum": 1.0,
+            "title": "Locker Slot"
+          }
+        },
+        "type": "object",
+        "required": [
+          "locker_slot"
+        ],
+        "title": "SetSlotRequest",
+        "description": "Admin change of the physical locker slot on an existing device."
+      },
+      "TagActionBody": {
+        "properties": {
+          "pm_number": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Pm Number"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pm_number"
+        ],
+        "title": "TagActionBody",
+        "description": "Dashboard 5-tap overlay: unbind or arm-bind one locker PM."
+      },
+      "TapRequest": {
+        "properties": {
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uid",
+            "description": "Hex UID to simulate; falls back to SMART_LOCKER_FAKE_DEFAULT_UID."
+          }
+        },
+        "type": "object",
+        "title": "TapRequest",
+        "description": "Request body for POST /api/dev/tap."
+      },
+      "UserRegisterBody": {
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_name"
+        ],
+        "title": "UserRegisterBody",
+        "description": "Dashboard user add \u2014 name only; the card is enrolled by the tap."
+      },
+      "UserRenameBody": {
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "title": "Display Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "display_name"
+        ],
+        "title": "UserRenameBody",
+        "description": "Dashboard rename of one registered user \u2014 name only, nothing else."
+      },
+      "UserRole": {
+        "type": "string",
+        "enum": [
+          "user",
+          "admin"
+        ],
+        "title": "UserRole",
+        "description": "User authorization level \u2014 determines access to admin-only features\nsuch as returning devices on behalf of other users and viewing decrypted\ncard UIDs."
+      },
+      "UserRoleBody": {
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/UserRole"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "title": "UserRoleBody",
+        "description": "Dashboard role change \u2014 the role string is the only updatable field."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}
