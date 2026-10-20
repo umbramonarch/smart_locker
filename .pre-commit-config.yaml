@@ -7,6 +7,8 @@ repos:
       - id: check-yaml
       - id: check-json
       - id: check-added-large-files
+      - id: no-commit-to-branch
+        args: [--branch, main]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.11.0
@@ -26,3 +28,9 @@ repos:
     rev: v8.24.0
     hooks:
       - id: gitleaks
+
+  - repo: https://github.com/jendrikseipp/vulture
+    rev: v2.14
+    hooks:
+      - id: vulture
+        args: [smart_locker, config, scripts, --min-confidence, "100", --ignore-names, "sig,frame,observable"]

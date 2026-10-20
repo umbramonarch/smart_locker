@@ -5,7 +5,7 @@
 - `smart_locker/`: Core Python package (`app.py` entry point, `api/` FastAPI routes and SSE stream, `auth/` session and tap routing, `nfc/` pyscard reader and fake reader harness, `security/` AES-256-GCM and HMAC-SHA256, `database/` SQLAlchemy models and repositories, `services/` domain logic and calibration gate, `sync/` Excel source import, location write-back, on-demand export, and photo watcher).
 - `smart_locker/frontend/`: Vanilla HTML/CSS/JS for the touch kiosk (`index.html`, `app.js`, `keyboard.js`, `style.css`), network dashboard (`dashboard.*`), and device images (`images/`).
 - `config/`: Central settings (`settings.py`) and rotating file/console logger setup (`logging_config.py`).
-- `scripts/`: CLI utilities (`generate_key.py`, `init_db.py`, `migrate_db.py`, `enroll_card.py`, `enroll_device_tag.py`, `import_devices.py`, `update_device.py`, `sync_source.py`, `seed_fake_nfc.py`, `export_openapi.py`, `copy_update.py`).
+- `scripts/`: CLI utilities (`bootstrap_dev.py`, `generate_key.py`, `init_db.py`, `migrate_db.py`, `enroll_card.py`, `enroll_device_tag.py`, `import_devices.py`, `update_device.py`, `sync_source.py`, `seed_fake_nfc.py`, `export_openapi.py`, `copy_update.py`).
 - `deploy/`: Raspberry Pi 4 appliance provisioning (`install/`, `systemd/`, `kiosk/`, `mount/`, `wheelhouse/`, `system-packages/`).
 - `tests/`: Hardware-free pytest suite (`tests/`, `tests/api/`, `tests/e2e/`).
 - `docs/`: Architecture Decision Records (`docs/adr/`), planning notes (`docs/planning/`), and exported OpenAPI 3.1 schema (`docs/openapi.json`).
@@ -14,6 +14,7 @@
 
 - `python -m venv venv && .\venv\Scripts\Activate`: Create and activate the virtual environment (Python 3.11+ on dev; Python 3.13 pinned on Pi).
 - `pip install -r requirements.txt -r requirements-dev.txt`: Install pinned runtime, test, and development dependencies (`requirements.txt` and `requirements-dev.txt` are authoritative; there is no `pyproject.toml`).
+- `python -m scripts.bootstrap_dev`: Idempotent local development bootstrap (creates/configures `.env`, initializes DB tables, adds sample devices, and seeds preset fake cards/tags).
 - `python -m scripts.generate_key`: Generate base64 AES-256-GCM and HMAC-SHA256 keys for `.env`.
 - `python -m scripts.init_db` / `python -m scripts.migrate_db`: Initialize or migrate the local SQLite database.
 - `python -m smart_locker.app`: Start the FastAPI + Uvicorn server on `http://localhost:8000` (single worker only).
@@ -40,6 +41,7 @@
 - Never commit product work directly to `main`. Branch from `main` using `feature/`, `fix/`, `refactor/`, `docs/`, `chore/`, `hotfix/`, or `spike/`.
 - Use imperative commit subjects with optional scope, e.g., `feat: expand locker and dashboard management` or `fix(frontend): guard handover overlay hide timer`.
 - Open merge requests against `main`, keep diffs scoped to the issue, update `CHANGELOG.md` under `[Unreleased]` for user-visible changes, and delete the branch after merge.
+- `main` branch protection rules are codified in `.github/branch-protection.json`. Apply or re-apply them with `gh api -X PUT repos/anas11alshaer/smart_locker/branches/main/protection --input .github/branch-protection.json`.
 
 ## Security & Appliance Rules
 

@@ -18,11 +18,9 @@
 ```text
 python -m venv venv
 .\venv\Scripts\Activate
-pip install -r requirements.txt
-python -m scripts.generate_key
-Copy-Item .env.example .env          # then paste ENC / HMAC keys
-python -m scripts.init_db
-python -m scripts.enroll_card --name "Name" --role admin
+pip install -r requirements.txt -r requirements-dev.txt
+python -m scripts.bootstrap_dev      # single-command dev bootstrap (.env, keys, DB, sample devices & fake NFC cards)
+# or manual: python -m scripts.generate_key -> .env -> python -m scripts.init_db -> python -m scripts.enroll_card
 python -m smart_locker.app           # kiosk API + UI on :8000
 
 python -m pytest tests/ -v           # ~371 items, no NFC hardware
