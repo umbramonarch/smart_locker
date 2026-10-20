@@ -5,6 +5,7 @@
 # Notes: Also checks the sync.source_import re-exports stay identical.
 # =============================================================================
 
+import importlib
 from datetime import date, datetime
 
 import pytest
@@ -120,3 +121,45 @@ def test_settings_constants_exist() -> None:
         "ASSET_LABEL",
     ):
         assert hasattr(settings, name)
+
+
+@pytest.mark.parametrize("raw", ["0", "-3"])
+@pytest.mark.parametrize(
+    ("env_name", "getter", "constant"),
+    [
+        ("SMART_LOCKER_MAX_BORROWS", "max_borrows", "MAX_BORROWS"),
+        (
+            "SMART_LOCKER_SESSION_TIMEOUT",
+            "session_timeout_seconds",
+            "SESSION_TIMEOUT_SECONDS",
+        ),
+    ],
+)
+def test_settings_non_positive_override_clamps_to_one(
+    monkeypatch: pytest.MonkeyPatch,
+    env_name: str,
+    getter: str,
+    constant: str,
+    raw: str,
+) -> None:
+    monkeypatch.setenv(env_name, raw)
+    assert getattr(settings, getter)() == 1
+    try:
+        importlib.reload(settings)
+        assert getattr(settings, constant) == 1
+    finally:
+        monkeypatch.delenv(env_name, raising=False)
+        importlib.reload(settings)
+
+
+def test_settings_session_and_borrow_defaults_preserved_on_reload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("SMART_LOCKER_MAX_BORROWS", raising=False)
+    monkeypatch.delenv("SMART_LOCKER_SESSION_TIMEOUT", raising=False)
+    try:
+        importlib.reload(settings)
+        assert settings.MAX_BORROWS == 5
+        assert settings.SESSION_TIMEOUT_SECONDS == 120
+    finally:
+        importlib.reload(settings)
