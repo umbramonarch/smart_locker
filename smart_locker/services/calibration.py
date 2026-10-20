@@ -10,7 +10,7 @@ Notes: ``Device.calibration_due`` is a ``date``; JSON rows carry an ISO
 
 import logging
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from config.settings import calibration_warn_days
 from smart_locker.domain.dates import parse_calibration_due
@@ -114,7 +114,7 @@ def borrow_block_reason(
 def calibration_fields(
     due: date | datetime | str | None,
     today: date | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """API payload fields for one device's calibration state.
 
     Args:

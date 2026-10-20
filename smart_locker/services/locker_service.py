@@ -220,6 +220,13 @@ class LockerService:
 
             # Admin returning on behalf of the original borrower
             original_borrower_id = device.current_borrower_id
+            if original_borrower_id is None:
+                logger.warning(
+                    "Return failed: device %d (%s) has no borrower.",
+                    device_id,
+                    device.name,
+                )
+                return False
             DeviceRepository.return_device(db_session, device)
             TransactionRepository.log_return(
                 db_session,
@@ -382,6 +389,8 @@ class LockerService:
         outcome = LockerService.check_transfer(db_session, user_session, device)
         if not outcome:
             return outcome
+        if device is None or device.current_borrower_id is None:
+            return LoanOutcome(False)
 
         user = user_session.user
         original_borrower_id = device.current_borrower_id
@@ -468,7 +477,7 @@ class LockerService:
         return True
 
     @staticmethod
-    def get_available_devices(db_session: Session) -> list:
+    def get_available_devices(db_session: Session) -> list[Device]:
         """Return all devices with AVAILABLE status.
 
         Args:
@@ -480,7 +489,7 @@ class LockerService:
         return DeviceRepository.get_available_devices(db_session)
 
     @staticmethod
-    def get_user_borrowed_devices(db_session: Session, user_id: int) -> list:
+    def get_user_borrowed_devices(db_session: Session, user_id: int) -> list[Device]:
         """Return all devices currently borrowed by a specific user.
 
         Args:

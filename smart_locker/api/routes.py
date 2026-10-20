@@ -26,7 +26,6 @@ import json
 import logging
 import shutil
 import subprocess
-import threading
 import time
 import uuid
 
@@ -40,7 +39,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 import smart_locker.api.app_context as ctx_module
 from smart_locker.api.app_context import (
@@ -56,16 +55,17 @@ from config.settings import (
     BASE_DIR,
     MAX_LOCKER_SLOT,
 )
-from smart_locker.database.engine import get_session, get_session_factory
-from sqlalchemy import func, select
+from smart_locker.database.engine import check_database_health, get_session_factory
 from smart_locker.database.models import (
     Device,
     DeviceStatus,
-    TransactionLog,
-    User,
     UserRole,
 )
-from smart_locker.database.repositories import DeviceRepository, RegistrantRepository
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    RegistrantRepository,
+    TransactionRepository,
+)
 from smart_locker.nfc.factory import fake_reader_enabled
 from smart_locker.services.appliance import (
     ApplianceError,
@@ -73,7 +73,24 @@ from smart_locker.services.appliance import (
     shutdown as appliance_shutdown,
     stop_system,
 )
-from smart_locker.services.locker_service import LockerService, USER_STATE_LOCK
+from smart_locker.services.device_registration import (
+    AlreadyRegistered,
+    CatalogUnavailable as DeviceCatalogUnavailable,
+    DeviceRegistrationService,
+    InvalidSlot,
+    SourcePathNotConfigured,
+    UnknownPm as DeviceUnknownPm,
+    set_locker_slot,
+)
+from smart_locker.services.locker_service import LockerService
+from smart_locker.services.user_service import (
+    ActiveLoanExists,
+    DuplicateDisplayName,
+    InvalidDisplayName,
+    LastActiveAdmin,
+    UserNotFound,
+    UserService,
+)
 from smart_locker.services.calibration import calibration_fields
 from smart_locker.services.owner_edit import (
     CatalogUnavailable,
@@ -113,11 +130,6 @@ def _last_update_status() -> dict | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
-
-# One-process invariant: last-active-admin checks in the public role/remove
-# endpoints must not interleave — concurrent thread-pool requests could both
-# pass the "another active admin exists" check and leave zero admins.
-_admin_user_lock = threading.RLock()
 
 # systemd-run presence marks a real Pi/systemd host. The admin "Update now"
 # button is disabled (clean 503) anywhere this is absent (dev box / Windows).
@@ -185,16 +197,7 @@ def health() -> dict:
     """
     ctx = ctx_module.context
 
-    # Database probe — a trivial query, guarded so a DB hiccup can't 500 here.
-    # Reuses get_session() (create → rollback-on-error → close) rather than
-    # re-implementing the session lifecycle.
-    db_ok = False
-    try:
-        with get_session() as db:
-            db.execute(select(1))
-        db_ok = True
-    except Exception:
-        pass
+    db_ok = check_database_health()
 
     reader_running = False
     try:
@@ -745,32 +748,12 @@ def list_registerable_devices(
     if user_session.user.role != UserRole.ADMIN:
         raise HTTPException(status_code=403, detail="Admin access required.")
 
-    from config.settings import SOURCE_EXCEL_PATH
-    if not SOURCE_EXCEL_PATH:
-        raise HTTPException(status_code=400, detail="Source Excel path not configured.")
-
     try:
-        rows = read_inventory(SOURCE_EXCEL_PATH)
-    except InventoryReadError as e:
+        return DeviceRegistrationService.list_registerable_devices(db)
+    except SourcePathNotConfigured as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except DeviceCatalogUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
-
-    # Match DeviceRepository.find_by_pm()'s case-insensitive fallback: catalog
-    # variations that differ only by case must not be offered as new devices.
-    registered = {
-        pm_number.strip().casefold()
-        for pm_number in db.execute(select(Device.pm_number)).scalars()
-        if pm_number
-    }
-    return [
-        {
-            "pm_number": r.pm_number,
-            "name": r.name,
-            "manufacturer": r.manufacturer,
-            "model": r.model,
-        }
-        for r in sorted(rows, key=lambda r: ((r.name or "").lower(), r.pm_number))
-        if r.pm_number and r.pm_number.strip().casefold() not in registered
-    ]
 
 
 @router.post("/api/devices/{device_id}/borrow")
@@ -1086,24 +1069,7 @@ def get_registrants(db: Session = Depends(get_db)):
         dict: ``{"names": list[str]}`` — alphabetically sorted list of names
               that have not yet registered.
     """
-    registrants = RegistrantRepository.get_all(db)
-
-    # Build a set of names already registered (case-insensitive) so they can
-    # be excluded from the list shown to new users.
-    registered_lower = {
-        name.lower()
-        for name in db.execute(
-            select(User.display_name).where(User.is_active.is_(True))
-        ).scalars()
-    }
-
-    # Filter out already-registered names and return the rest sorted
-    names = [
-        r.display_name
-        for r in registrants
-        if r.display_name.lower() not in registered_lower
-    ]
-    return {"names": names}
+    return {"names": UserService.get_available_registrants(db)}
 
 
 # --- Admin Endpoints --------------------------------------------------------
@@ -1143,14 +1109,7 @@ def start_admin_session(
     if ctx_module.context is None:
         raise HTTPException(status_code=503, detail="System not ready.")
 
-    # Find the first active admin user in the database
-    stmt = (
-        select(User)
-        .where(User.role == UserRole.ADMIN, User.is_active.is_(True))
-        .order_by(User.id)
-        .limit(1)
-    )
-    admin_user = db.execute(stmt).scalars().first()
+    admin_user = UserService.find_first_active_admin(db)
     if ctx_module.context.session_mgr.has_active_session:
         session = ctx_module.context.session_mgr.current_session
         user = session.user if session is not None else None
@@ -1273,40 +1232,21 @@ def register_locker_device(
     if conflict:
         raise HTTPException(status_code=409, detail=conflict)
 
-    from config.settings import SOURCE_EXCEL_PATH
-    if not SOURCE_EXCEL_PATH:
-        raise HTTPException(status_code=400, detail="Source Excel path not configured.")
-
-    from smart_locker.services.device_registration import (
-        AlreadyRegistered,
-        CatalogUnavailable,
-        InvalidSlot,
-        UnknownPm,
-        register_locker_device as create_from_catalog,
-    )
-
     try:
-        device = create_from_catalog(
-            db, SOURCE_EXCEL_PATH, body.pm_number, body.locker_slot,
+        device = DeviceRegistrationService.register_and_commit(
+            db, body.pm_number, body.locker_slot,
         )
-    except CatalogUnavailable as e:
+    except SourcePathNotConfigured as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except DeviceCatalogUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
-    except UnknownPm as e:
+    except DeviceUnknownPm as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except AlreadyRegistered as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except InvalidSlot as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    db.flush()
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    from smart_locker.sync.location_writeback import schedule_write_location
-
-    schedule_write_location()
     assign_pending_tag_bind(
         ctx_module.context, PendingTagBind(device_id=device.id)
     )
@@ -1354,11 +1294,6 @@ def set_device_slot(
     device = DeviceRepository.find_by_id(db, device_id)
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found.")
-
-    from smart_locker.services.device_registration import (
-        InvalidSlot,
-        set_locker_slot,
-    )
 
     try:
         set_locker_slot(db, device, body.locker_slot)
@@ -1898,9 +1833,7 @@ def dashboard_devices(db: Session = Depends(get_db)):
                     ``has_tag`` (bool). Sensitive fields (internal IDs,
                     image paths, ``tag_hmac``) are excluded.
     """
-    devices = db.execute(
-        select(Device).order_by(Device.locker_slot, Device.name)
-    ).scalars().all()
+    devices = DeviceRepository.list_for_dashboard(db)
 
     result = []
     for d in devices:
@@ -2100,16 +2033,11 @@ def dashboard_transactions(
         list[dict]: One dict per transaction with timestamp, user, device,
                     type, performed-by (for admin returns), and notes.
     """
-    transactions = db.execute(
-        select(TransactionLog)
-        .options(
-            selectinload(TransactionLog.user),
-            selectinload(TransactionLog.device),
-            selectinload(TransactionLog.performed_by),
-        )
-        .order_by(TransactionLog.timestamp.desc())
-        .limit(500)
-    ).scalars().all()
+    # TransactionRepository.get_recent_with_relations eager-loads
+    # selectinload(TransactionLog.user), selectinload(TransactionLog.device),
+    # and selectinload(TransactionLog.performed_by) so the loop below issues
+    # no per-row lazy loads.
+    transactions = TransactionRepository.get_recent_with_relations(db, limit=500)
 
     result = []
     for t in transactions:
@@ -2141,9 +2069,7 @@ def dashboard_users(
         list[dict]: One dict per user with id, display name, role, active
                     status, and registration timestamp.
     """
-    users = db.execute(
-        select(User).order_by(User.display_name)
-    ).scalars().all()
+    users = UserService.list_users_for_admin(db)
 
     result = []
     for u in users:
@@ -2183,40 +2109,14 @@ def dashboard_rename_user(
         HTTPException: 422 empty/over-100 name; 404 unknown id; 409 duplicate
             (case-insensitive) name held by another user.
     """
-    name = body.display_name.strip()
-    if not name or len(name) > 100:
-        raise HTTPException(
-            status_code=422,
-            detail="Display name must be 1–100 characters.",
-        )
-
-    user = db.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found.")
-
-    other = db.execute(
-        select(User).where(
-            func.lower(User.display_name) == name.lower(),
-            User.id != user_id,
-        )
-    ).scalars().first()
-    if other is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"The name '{name}' is already used by another user.",
-        )
-
-    user.display_name = name
-    db.flush()
     try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-
-    from smart_locker.sync.location_writeback import schedule_write_location
-
-    schedule_write_location()
+        name = UserService.rename_user(db, user_id, body.display_name)
+    except InvalidDisplayName as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except UserNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except DuplicateDisplayName as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
     # A live kiosk session caches the user row — update only the label, after
     # commit. No logout, no privilege change.
@@ -2257,40 +2157,14 @@ def dashboard_set_user_role(
     """
     role = body.role
 
-    # Check + commit under one process-wide lock — a concurrent remove/role
-    # request must not interleave with the last-active-admin check.
-    with _admin_user_lock:
-        user = db.get(User, user_id)
-        if user is None:
-            raise HTTPException(status_code=404, detail="User not found.")
-
-        if user.role == role:
-            return {"ok": True, "id": user_id, "role": role.value}
-
-        if (
-            user.role == UserRole.ADMIN
-            and role == UserRole.USER
-            and user.is_active
-            and not db.execute(
-                select(User).where(
-                    User.role == UserRole.ADMIN,
-                    User.is_active,
-                    User.id != user_id,
-                )
-            ).scalars().first()
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot demote the last active admin.",
-            )
-
-        user.role = role
-        db.flush()
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
+    try:
+        changed = UserService.set_user_role(db, user_id, role)
+    except UserNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except LastActiveAdmin as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if not changed:
+        return {"ok": True, "id": user_id, "role": role.value}
 
     # An active kiosk session caches the user's role — end it so stale
     # privileges (or a stale overlay/bind arm) cannot outlive the change.
@@ -2328,50 +2202,14 @@ def dashboard_remove_user(
         HTTPException: 404 unknown id; 409 last active admin or outstanding
             borrowed device.
     """
-    # Check + commit under the admin lock and the borrow/remove lock. This
-    # keeps the no-outstanding-loan guard atomic with a kiosk borrow.
-    with _admin_user_lock, USER_STATE_LOCK:
-        user = db.get(User, user_id)
-        if user is None:
-            raise HTTPException(status_code=404, detail="User not found.")
-
-        if not user.is_active:
-            return {"ok": True, "id": user_id, "removed": True}
-
-        if (
-            user.role == UserRole.ADMIN
-            and not db.execute(
-                select(User).where(
-                    User.role == UserRole.ADMIN,
-                    User.is_active,
-                    User.id != user_id,
-                )
-            ).scalars().first()
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot remove the last active admin.",
-            )
-
-        borrowed = db.execute(
-            select(Device).where(
-                Device.current_borrower_id == user_id,
-                Device.status == DeviceStatus.BORROWED,
-            )
-        ).scalars().first()
-        if borrowed is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="Return borrowed devices first.",
-            )
-
-        user.is_active = False
-        db.flush()
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
+    try:
+        changed = UserService.deactivate_user(db, user_id)
+    except UserNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except (LastActiveAdmin, ActiveLoanExists) as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if not changed:
+        return {"ok": True, "id": user_id, "removed": True}
 
     # Cut the removed user's live kiosk session; a different user's is left.
     ctx = ctx_module.context
@@ -2415,21 +2253,12 @@ def dashboard_arm_user_registration(
         HTTPException: 422 invalid/duplicate-able name shape; 409 on a live
             kiosk session or any pending NFC window; 503 context absent.
     """
-    name = body.display_name.strip()
-    if not name or len(name) > 100:
-        raise HTTPException(
-            status_code=422,
-            detail="Display name must be 1–100 characters.",
-        )
-
-    # Case-insensitive duplicate across active AND inactive users.
-    if db.execute(
-        select(User).where(func.lower(User.display_name) == name.lower())
-    ).scalars().first() is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"The name '{name}' is already used.",
-        )
+    try:
+        name = UserService.validate_new_user_display_name(db, body.display_name)
+    except InvalidDisplayName as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except DuplicateDisplayName as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
 
     ctx = ctx_module.context
     if ctx is None:

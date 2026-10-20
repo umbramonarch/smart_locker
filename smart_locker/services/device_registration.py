@@ -6,7 +6,8 @@ Description: Admin Register Device — look up a PM in the catalog Excel,
 Project: smart_locker/services
 Notes: Unknown PM or a missing/locked workbook leaves the database unchanged.
        New rows start AVAILABLE. NFC bind is armed by the API after insert.
-       After insert, the API commits SQLite then schedules Location write-back.
+       DeviceRegistrationService.register_and_commit commits SQLite, then
+       schedules Location write-back.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 from config.settings import MAX_LOCKER_SLOT, asset_label
 from smart_locker.database.models import Device, DeviceStatus
 from smart_locker.database.repositories import DeviceRepository
+from smart_locker.sync.inventory_reader import InventoryReadError, read_inventory
 from smart_locker.sync.source_import import CatalogReadError, lookup_catalog_by_pm
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,10 @@ class AlreadyRegistered(Exception):
 
 class InvalidSlot(Exception):
     """Slot must be an integer >= 1."""
+
+
+class SourcePathNotConfigured(Exception):
+    """`SMART_LOCKER_SOURCE_EXCEL_PATH` is unset, so no catalog can be read."""
 
 
 def _require_valid_slot(locker_slot: int) -> None:
@@ -157,3 +163,87 @@ def set_locker_slot(session: Session, device: Device, locker_slot: int) -> Devic
     session.flush()
     logger.info("Moved %s (pm=%s) to slot %s.", device.name, device.pm_number, locker_slot)
     return device
+
+
+class DeviceRegistrationService:
+    """Catalog-backed device registration used by the admin endpoints."""
+
+    @staticmethod
+    def list_registerable_devices(session: Session) -> list[dict[str, str | None]]:
+        """List catalog rows that are not yet locker devices.
+
+        Rows whose PM differs from a registered one only by case or
+        surrounding whitespace are hidden, matching
+        ``DeviceRepository.find_by_pm``'s case-insensitive fallback.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            One dict per eligible row (``pm_number``, ``name``,
+            ``manufacturer``, ``model``), sorted by name then PM.
+
+        Raises:
+            SourcePathNotConfigured: Source Excel path is unset.
+            CatalogUnavailable: Workbook missing, locked, or unreadable.
+        """
+        from config.settings import SOURCE_EXCEL_PATH
+
+        if not SOURCE_EXCEL_PATH:
+            raise SourcePathNotConfigured("Source Excel path not configured.")
+
+        try:
+            rows = read_inventory(SOURCE_EXCEL_PATH)
+        except InventoryReadError as e:
+            raise CatalogUnavailable(str(e)) from e
+
+        registered = DeviceRepository.get_all_registered_pms(session)
+        return [
+            {
+                "pm_number": r.pm_number,
+                "name": r.name,
+                "manufacturer": r.manufacturer,
+                "model": r.model,
+            }
+            for r in sorted(rows, key=lambda r: ((r.name or "").lower(), r.pm_number))
+            if r.pm_number and r.pm_number.strip().casefold() not in registered
+        ]
+
+    @staticmethod
+    def register_and_commit(session: Session, pm_number: str, locker_slot: int) -> Device:
+        """Register a catalog device, commit, then schedule Location write-back.
+
+        SQLite commits first so a workbook outage cannot fail the registration.
+
+        Args:
+            session: Active database session.
+            pm_number: Equipment number to look up in the catalog.
+            locker_slot: Physical cabinet slot (1..MAX_LOCKER_SLOT).
+
+        Returns:
+            The committed Device row (AVAILABLE, no tag yet).
+
+        Raises:
+            SourcePathNotConfigured: Source Excel path is unset.
+            CatalogUnavailable: Workbook missing, locked, or unreadable.
+            UnknownPm: PM not in the sheet.
+            AlreadyRegistered: PM already in SQLite.
+            InvalidSlot: Slot is not in 1..MAX_LOCKER_SLOT.
+        """
+        from config.settings import SOURCE_EXCEL_PATH
+
+        if not SOURCE_EXCEL_PATH:
+            raise SourcePathNotConfigured("Source Excel path not configured.")
+
+        device = register_locker_device(session, SOURCE_EXCEL_PATH, pm_number, locker_slot)
+        session.flush()
+        try:
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+
+        from smart_locker.sync.location_writeback import schedule_write_location
+
+        schedule_write_location()
+        return device
