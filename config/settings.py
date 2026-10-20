@@ -65,13 +65,16 @@ def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
 # --- Session ---
 # Idle timeout in seconds — session is silently ended after this period of inactivity
 SESSION_TIMEOUT_SECONDS = _env_int("SMART_LOCKER_SESSION_TIMEOUT", 120, minimum=1)
+_INITIAL_SESSION_TIMEOUT_SECONDS: int = SESSION_TIMEOUT_SECONDS
 
 # Seconds an armed device-tag bind stays valid before it expires
 PENDING_BIND_TTL_SECONDS = _env_int("SMART_LOCKER_PENDING_BIND_TTL", 60, minimum=1)
+_INITIAL_PENDING_BIND_TTL_SECONDS: int = PENDING_BIND_TTL_SECONDS
 
 # --- Borrow limit ---
 # Maximum number of devices a single user may borrow concurrently
 MAX_BORROWS = _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
+_INITIAL_MAX_BORROWS: int = MAX_BORROWS
 
 # --- Locker slots ---
 # Slots always shown on the kiosk cabinet grid, even when empty.
@@ -98,6 +101,8 @@ def max_borrows() -> int:
     Returns:
         ``SMART_LOCKER_MAX_BORROWS`` clamped at 1, or 5.
     """
+    if MAX_BORROWS != _INITIAL_MAX_BORROWS:
+        return max(1, int(MAX_BORROWS))
     return _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
 
 
@@ -125,6 +130,8 @@ def session_timeout_seconds() -> int:
     Returns:
         ``SMART_LOCKER_SESSION_TIMEOUT`` clamped at 1, or 120.
     """
+    if SESSION_TIMEOUT_SECONDS != _INITIAL_SESSION_TIMEOUT_SECONDS:
+        return max(1, int(SESSION_TIMEOUT_SECONDS))
     return _env_int("SMART_LOCKER_SESSION_TIMEOUT", 120, minimum=1)
 
 
@@ -134,6 +141,8 @@ def pending_bind_ttl_seconds() -> int:
     Returns:
         ``SMART_LOCKER_PENDING_BIND_TTL`` clamped at 1, or 60.
     """
+    if PENDING_BIND_TTL_SECONDS != _INITIAL_PENDING_BIND_TTL_SECONDS:
+        return max(1, int(PENDING_BIND_TTL_SECONDS))
     return _env_int("SMART_LOCKER_PENDING_BIND_TTL", 60, minimum=1)
 
 # --- Web server ---

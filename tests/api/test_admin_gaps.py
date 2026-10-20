@@ -278,6 +278,28 @@ class TestHealthGaps:
         mock_context.session_mgr.end_session()
         assert client.get("/api/health").json()["session_active"] is False
 
+    def test_health_honors_monkeypatched_base_dir_for_update_status(
+        self, client, mock_context, tmp_path, monkeypatch
+    ):
+        """GET /api/health resolves routes.BASE_DIR at call time for logs/update-status.json."""
+        logs_dir = tmp_path / "logs"
+        logs_dir.mkdir()
+        expected_marker = {
+            "state": "success",
+            "message": "Update applied cleanly.",
+            "at": "2026-02-01T10:00:00+00:00",
+            "version": "1.5.0",
+        }
+        (logs_dir / "update-status.json").write_text(
+            json.dumps(expected_marker),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(routes_module, "BASE_DIR", tmp_path)
+
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+        assert resp.json()["update"] == expected_marker
+
 
 class TestSyncPreviewGaps:
     """POST /api/admin/sync-preview -- unset path and dry-run read-only."""

@@ -8,7 +8,10 @@ Notes: Run with: python -m pytest tests/api/test_config_dynamic.py -v
 
 import pytest
 
+from smart_locker.api.app_context import PendingTagBind
 from smart_locker.api.schemas import RegisterDeviceRequest, SetSlotRequest
+from smart_locker.database.repositories import DeviceRepository
+from smart_locker.services.locker_service import LockerService
 
 CONFIG_KEYS = {
     "asset_label",
@@ -89,3 +92,56 @@ class TestDynamicSlotCeiling:
         """Slots start at 1."""
         with pytest.raises(ValueError):
             SetSlotRequest(locker_slot=0)
+
+
+class TestDynamicBorrowLimitAndBindTtl:
+    """LockerService and PendingTagBind dynamically honor runtime env overrides."""
+
+    def test_setenv_max_borrows_enforced_by_config_and_locker_service(
+        self, client, mock_context, test_user, test_devices, db_session, monkeypatch
+    ):
+        """Setting SMART_LOCKER_MAX_BORROWS=2 updates GET /api/config and borrow_device."""
+        monkeypatch.setenv("SMART_LOCKER_MAX_BORROWS", "2")
+
+        cfg = client.get("/api/config").json()
+        assert cfg["max_borrows"] == 2
+
+        extra = DeviceRepository.create(
+            db_session,
+            name="Extra Meter",
+            device_type="Tool",
+            pm_number="PM-EXTRA",
+            locker_slot=10,
+        )
+        db_session.commit()
+
+        user_session = mock_context.session_mgr.start_session(test_user)
+        assert LockerService.borrow_device(db_session, user_session, test_devices[0].id)
+        assert LockerService.borrow_device(db_session, user_session, test_devices[1].id)
+
+        third = LockerService.borrow_device(db_session, user_session, extra.id)
+        assert not third
+        assert third.reason == "borrow limit reached (2/2)"
+
+    def test_setenv_pending_bind_ttl_updates_dashboard_bind_and_expiry(
+        self, client, mock_context, test_devices, monkeypatch
+    ):
+        """Setting SMART_LOCKER_PENDING_BIND_TTL=90 updates bind-tag expires_in and PendingTagBind.is_expired."""
+        monkeypatch.setenv("SMART_LOCKER_PENDING_BIND_TTL", "90")
+        mock_context.pending_tag_bind = None
+
+        resp = client.post(
+            "/api/dashboard/bind-tag",
+            json={"pm_number": test_devices[0].pm_number},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["expires_in"] == 90
+
+        bind = PendingTagBind(device_id=test_devices[0].id)
+        bind.created_at -= 75
+        assert bind.is_expired is False
+
+        bind.created_at -= 20
+        assert bind.is_expired is True

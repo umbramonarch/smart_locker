@@ -24,6 +24,7 @@ from fastapi import APIRouter
 
 from config.settings import BASE_DIR
 from smart_locker.api import admin_routes, dashboard_routes, kiosk_routes, system_routes
+from smart_locker.api.app_context import REGISTRATION_TIMEOUT_SECONDS
 from smart_locker.api.deps import (
     _clear_expired_pending,
     _device_payload,
@@ -70,6 +71,7 @@ __all__ = [
     "BASE_DIR",
     "KioskDisplayBody",
     "OwnerEditBody",
+    "REGISTRATION_TIMEOUT_SECONDS",
     "RegisterDeviceRequest",
     "RegisterRequest",
     "SetSlotRequest",

@@ -22,7 +22,11 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy.orm import Session
 
 from smart_locker.auth.session_manager import SessionManager
-from config.settings import SESSION_TIMEOUT_SECONDS
+from config.settings import (
+    SESSION_TIMEOUT_SECONDS,
+    pending_bind_ttl_seconds,
+    session_timeout_seconds,
+)
 
 if TYPE_CHECKING:
     from smart_locker.auth.tap_router import TapResult
@@ -34,6 +38,34 @@ logger = logging.getLogger(__name__)
 
 # How long a self-registration attempt remains valid before the user must restart
 REGISTRATION_TIMEOUT_SECONDS = 60
+_INITIAL_REGISTRATION_TIMEOUT_SECONDS: int = REGISTRATION_TIMEOUT_SECONDS
+_INITIAL_APP_SESSION_TIMEOUT: int = SESSION_TIMEOUT_SECONDS
+
+
+def _effective_session_timeout() -> int:
+    """Resolve the active session timeout, honoring module monkeypatches."""
+    if SESSION_TIMEOUT_SECONDS != _INITIAL_APP_SESSION_TIMEOUT:
+        return max(1, int(SESSION_TIMEOUT_SECONDS))
+    return session_timeout_seconds()
+
+
+def _effective_pending_bind_ttl() -> int:
+    """Resolve the device-tag bind TTL, honoring REGISTRATION_TIMEOUT_SECONDS patches."""
+    if REGISTRATION_TIMEOUT_SECONDS != _INITIAL_REGISTRATION_TIMEOUT_SECONDS:
+        return max(1, int(REGISTRATION_TIMEOUT_SECONDS))
+    try:
+        from smart_locker.api import routes as routes_module
+
+        routes_ttl = getattr(
+            routes_module,
+            "REGISTRATION_TIMEOUT_SECONDS",
+            _INITIAL_REGISTRATION_TIMEOUT_SECONDS,
+        )
+        if routes_ttl != _INITIAL_REGISTRATION_TIMEOUT_SECONDS:
+            return max(1, int(routes_ttl))
+    except ImportError:
+        pass
+    return pending_bind_ttl_seconds()
 
 # HTTP threadpool and the NFC bridge both write pending bind/registration.
 pending_state_lock = threading.RLock()
@@ -80,7 +112,7 @@ class PendingTagBind:
     @property
     def is_expired(self) -> bool:
         """Whether the bind window has elapsed without a sticker tap."""
-        return (time.monotonic() - self.created_at) > REGISTRATION_TIMEOUT_SECONDS
+        return (time.monotonic() - self.created_at) > _effective_pending_bind_ttl()
 
 
 def assign_pending_tag_bind(ctx: Any, bind: PendingTagBind | None) -> None:
@@ -114,7 +146,7 @@ class AppContext:
     typed events into the async SSE queue consumed by the browser.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, session_timeout: int | None = None) -> None:
         # Defer NFC/crypto imports so the module can be imported without pyscard.
         # create_reader() picks the real NFCReader, or the simulated reader when
         # SMART_LOCKER_FAKE_READER is set (no-hardware simulation harness).
@@ -124,7 +156,12 @@ class AppContext:
 
         self.reader = create_reader()
         self.authenticator = Authenticator(hmac_key=key_manager.hmac_key)
-        self.session_mgr = SessionManager(timeout_seconds=SESSION_TIMEOUT_SECONDS)
+        resolved_timeout = (
+            session_timeout
+            if session_timeout is not None
+            else _effective_session_timeout()
+        )
+        self.session_mgr = SessionManager(timeout_seconds=resolved_timeout)
         self.sse_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._sse_subscribers: list[asyncio.Queue[dict[str, Any]]] = []
         self._sse_lock = threading.Lock()

@@ -21,6 +21,7 @@ from smart_locker.api.app_context import (
     REGISTRATION_TIMEOUT_SECONDS,
     PendingRegistration,
     PendingTagBind,
+    _effective_pending_bind_ttl,
     assign_pending_registration,
     assign_pending_tag_bind,
     pending_state_lock,
@@ -284,6 +285,11 @@ def dashboard_bind_tag(
         "ok": True,
         "pm_number": device.pm_number,
         "name": device.name,
+        "expires_in": (
+            max(1, int(REGISTRATION_TIMEOUT_SECONDS))
+            if REGISTRATION_TIMEOUT_SECONDS != 60
+            else _effective_pending_bind_ttl()
+        ),
         "message": "Tap the sticker on the kiosk.",
     }
 

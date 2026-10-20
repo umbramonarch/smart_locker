@@ -50,6 +50,118 @@ def _generate_key() -> str:
     return base64.b64encode(os.urandom(32)).decode("ascii")
 
 
+def _ensure_key_in_content(content: str, key_name: str) -> tuple[str, str, bool]:
+    """Ensure ``key_name`` has a non-empty value in ``.env`` content.
+
+    Args:
+        content: Raw text of the ``.env`` file.
+        key_name: Environment variable name (e.g. ``SMART_LOCKER_ENC_KEY``).
+
+    Returns:
+        Tuple of ``(updated_content, key_value, was_modified)``.
+    """
+    pattern = rf"^{re.escape(key_name)}[ \t]*=[ \t]*(.*)$"
+    match = re.search(pattern, content, flags=re.MULTILINE)
+    if match:
+        existing_val = match.group(1).strip()
+        if existing_val:
+            return content, existing_val, False
+        generated = _generate_key()
+        content = re.sub(
+            pattern,
+            f"{key_name}={generated}",
+            content,
+            flags=re.MULTILINE,
+        )
+        print(f"Generated and populated {key_name} in .env.")
+        return content, generated, True
+
+    generated = _generate_key()
+    if content and not content.endswith("\n"):
+        content += "\n"
+    content += f"{key_name}={generated}\n"
+    print(f"Added {key_name} to .env.")
+    return content, generated, True
+
+
+def _ensure_fake_reader_in_content(content: str) -> tuple[str, str, bool]:
+    """Ensure ``SMART_LOCKER_FAKE_READER`` is configured in ``.env`` content.
+
+    If ``SMART_LOCKER_FAKE_READER`` is already explicitly set (including ``0``),
+    leaves that line untouched. If missing or commented out, sets it to ``1``.
+
+    Args:
+        content: Raw text of the ``.env`` file.
+
+    Returns:
+        Tuple of ``(updated_content, fake_reader_value, was_modified)``.
+    """
+    active_match = re.search(
+        r"^SMART_LOCKER_FAKE_READER[ \t]*=[ \t]*(.*)$",
+        content,
+        flags=re.MULTILINE,
+    )
+    if active_match:
+        val = active_match.group(1).strip()
+        if val:
+            return content, val, False
+        content = re.sub(
+            r"^SMART_LOCKER_FAKE_READER[ \t]*=.*$",
+            "SMART_LOCKER_FAKE_READER=1",
+            content,
+            flags=re.MULTILINE,
+        )
+        return content, "1", True
+
+    if re.search(r"^#[ \t]*SMART_LOCKER_FAKE_READER[ \t]*=.*$", content, flags=re.MULTILINE):
+        content = re.sub(
+            r"^#[ \t]*SMART_LOCKER_FAKE_READER[ \t]*=.*$",
+            "SMART_LOCKER_FAKE_READER=1",
+            content,
+            flags=re.MULTILINE,
+        )
+        return content, "1", True
+
+    if content and not content.endswith("\n"):
+        content += "\n"
+    content += "SMART_LOCKER_FAKE_READER=1\n"
+    return content, "1", True
+
+
+def _resolve_db_path(repo_root: Path) -> Path:
+    """Resolve the target SQLite file path without creating the file.
+
+    Checks ``os.environ["SMART_LOCKER_DB_PATH"]``, then ``repo_root / ".env"``,
+    and finally defaults to ``repo_root / "smart_locker.db"``.
+
+    Args:
+        repo_root: Path to the repository root directory.
+
+    Returns:
+        Resolved Path to the SQLite database file.
+    """
+    env_db = os.environ.get("SMART_LOCKER_DB_PATH", "").strip()
+    if not env_db:
+        env_path = repo_root / ".env"
+        if env_path.exists():
+            content = env_path.read_text(encoding="utf-8")
+            db_match = re.search(
+                r"^SMART_LOCKER_DB_PATH[ \t]*=[ \t]*(\S+)",
+                content,
+                flags=re.MULTILINE,
+            )
+            if db_match:
+                env_db = db_match.group(1).strip()
+
+    if not env_db:
+        return repo_root / "smart_locker.db"
+
+    candidate = Path(env_db)
+    if not candidate.is_absolute():
+        return repo_root / candidate
+    return candidate
+
+
 def ensure_env(repo_root: Path) -> None:
     """Ensure .env exists with required keys and fake-reader configuration.
 
@@ -60,7 +172,8 @@ def ensure_env(repo_root: Path) -> None:
 
     If .env already exists, checks if SMART_LOCKER_ENC_KEY or
     SMART_LOCKER_HMAC_KEY is empty or missing, populates generated keys if so,
-    and ensures SMART_LOCKER_FAKE_READER is set in os.environ.
+    and appends SMART_LOCKER_FAKE_READER=1 only if missing or commented out
+    (leaving explicit values such as SMART_LOCKER_FAKE_READER=0 untouched).
 
     Args:
         repo_root: Path to the repository root directory.
@@ -68,116 +181,35 @@ def ensure_env(repo_root: Path) -> None:
     env_path = repo_root / ".env"
     env_example_path = repo_root / ".env.example"
 
-    if not env_path.exists():
-        if env_example_path.exists():
-            content = env_example_path.read_text(encoding="utf-8")
-        else:
-            content = ""
-
-        enc_key = _generate_key()
-        hmac_key = _generate_key()
-
-        if re.search(r"^SMART_LOCKER_ENC_KEY[ \t]*=.*$", content, flags=re.MULTILINE):
-            content = re.sub(
-                r"^SMART_LOCKER_ENC_KEY[ \t]*=.*$",
-                f"SMART_LOCKER_ENC_KEY={enc_key}",
-                content,
-                flags=re.MULTILINE,
-            )
-        else:
-            content += f"\nSMART_LOCKER_ENC_KEY={enc_key}\n"
-
-        if re.search(r"^SMART_LOCKER_HMAC_KEY[ \t]*=.*$", content, flags=re.MULTILINE):
-            content = re.sub(
-                r"^SMART_LOCKER_HMAC_KEY[ \t]*=.*$",
-                f"SMART_LOCKER_HMAC_KEY={hmac_key}",
-                content,
-                flags=re.MULTILINE,
-            )
-        else:
-            content += f"\nSMART_LOCKER_HMAC_KEY={hmac_key}\n"
-
-        # Ensure SMART_LOCKER_FAKE_READER=1 is present
-        if re.search(r"^#[ \t]*SMART_LOCKER_FAKE_READER[ \t]*=.*$", content, flags=re.MULTILINE):
-            content = re.sub(
-                r"^#[ \t]*SMART_LOCKER_FAKE_READER[ \t]*=.*$",
-                "SMART_LOCKER_FAKE_READER=1",
-                content,
-                flags=re.MULTILINE,
-            )
-        elif re.search(r"^SMART_LOCKER_FAKE_READER[ \t]*=.*$", content, flags=re.MULTILINE):
-            content = re.sub(
-                r"^SMART_LOCKER_FAKE_READER[ \t]*=.*$",
-                "SMART_LOCKER_FAKE_READER=1",
-                content,
-                flags=re.MULTILINE,
-            )
-        else:
-            content += "\nSMART_LOCKER_FAKE_READER=1\n"
-
-        env_path.write_text(content, encoding="utf-8")
-        print(f"Created {env_path.name} from .env.example with generated keys and fake reader enabled.")
-        os.environ["SMART_LOCKER_ENC_KEY"] = enc_key
-        os.environ["SMART_LOCKER_HMAC_KEY"] = hmac_key
-        os.environ["SMART_LOCKER_FAKE_READER"] = "1"
+    created = not env_path.exists()
+    if created:
+        content = (
+            env_example_path.read_text(encoding="utf-8")
+            if env_example_path.exists()
+            else ""
+        )
     else:
         content = env_path.read_text(encoding="utf-8")
-        modified = False
 
-        enc_match = re.search(r"^SMART_LOCKER_ENC_KEY[ \t]*=[ \t]*(.*)$", content, flags=re.MULTILINE)
-        if enc_match:
-            if not enc_match.group(1).strip():
-                enc_key = _generate_key()
-                content = re.sub(
-                    r"^SMART_LOCKER_ENC_KEY[ \t]*=.*$",
-                    f"SMART_LOCKER_ENC_KEY={enc_key}",
-                    content,
-                    flags=re.MULTILINE,
-                )
-                modified = True
-                os.environ["SMART_LOCKER_ENC_KEY"] = enc_key
-                print("Generated and populated SMART_LOCKER_ENC_KEY in .env.")
-            else:
-                os.environ.setdefault("SMART_LOCKER_ENC_KEY", enc_match.group(1).strip())
-        else:
-            enc_key = _generate_key()
-            content += f"\nSMART_LOCKER_ENC_KEY={enc_key}\n"
-            modified = True
-            os.environ["SMART_LOCKER_ENC_KEY"] = enc_key
-            print("Added SMART_LOCKER_ENC_KEY to .env.")
+    content, enc_key, mod_enc = _ensure_key_in_content(content, "SMART_LOCKER_ENC_KEY")
+    content, hmac_key, mod_hmac = _ensure_key_in_content(content, "SMART_LOCKER_HMAC_KEY")
+    content, fake_val, mod_fake = _ensure_fake_reader_in_content(content)
 
-        hmac_match = re.search(r"^SMART_LOCKER_HMAC_KEY[ \t]*=[ \t]*(.*)$", content, flags=re.MULTILINE)
-        if hmac_match:
-            if not hmac_match.group(1).strip():
-                hmac_key = _generate_key()
-                content = re.sub(
-                    r"^SMART_LOCKER_HMAC_KEY[ \t]*=.*$",
-                    f"SMART_LOCKER_HMAC_KEY={hmac_key}",
-                    content,
-                    flags=re.MULTILINE,
-                )
-                modified = True
-                os.environ["SMART_LOCKER_HMAC_KEY"] = hmac_key
-                print("Generated and populated SMART_LOCKER_HMAC_KEY in .env.")
-            else:
-                os.environ.setdefault("SMART_LOCKER_HMAC_KEY", hmac_match.group(1).strip())
-        else:
-            hmac_key = _generate_key()
-            content += f"\nSMART_LOCKER_HMAC_KEY={hmac_key}\n"
-            modified = True
-            os.environ["SMART_LOCKER_HMAC_KEY"] = hmac_key
-            print("Added SMART_LOCKER_HMAC_KEY to .env.")
+    if created or mod_enc or mod_hmac or mod_fake:
+        env_path.write_text(content, encoding="utf-8")
+        if created:
+            print(
+                f"Created {env_path.name} from .env.example with generated keys "
+                "and fake reader enabled."
+            )
 
-        if modified:
-            env_path.write_text(content, encoding="utf-8")
+    os.environ["SMART_LOCKER_ENC_KEY"] = enc_key
+    os.environ["SMART_LOCKER_HMAC_KEY"] = hmac_key
+    os.environ["SMART_LOCKER_FAKE_READER"] = fake_val
 
-        os.environ.setdefault("SMART_LOCKER_FAKE_READER", "1")
-
-    # Reload dotenv so any other settings are active
     from dotenv import load_dotenv
 
     load_dotenv(env_path, override=True)
-    os.environ.setdefault("SMART_LOCKER_FAKE_READER", "1")
 
     # Invalidate key manager cached keys if already loaded
     from smart_locker.security.key_manager import key_manager
@@ -234,15 +266,31 @@ def bootstrap(repo_root: Path) -> int:
 
     Returns:
         0 on success.
+
+    Raises:
+        RuntimeError: When SMART_LOCKER_FAKE_READER is explicitly disabled.
     """
     print("Bootstrapping Smart Locker local development environment...")
     ensure_env(repo_root)
 
+    from smart_locker.nfc.factory import fake_reader_enabled
+
+    if not fake_reader_enabled():
+        raise RuntimeError(
+            "Refusing to run bootstrap_dev with SMART_LOCKER_FAKE_READER "
+            "disabled (0). bootstrap_dev is for local development only."
+        )
+
     from config.logging_config import setup_logging
+    from smart_locker.database import engine as engine_mod
     from smart_locker.database.engine import init_db
 
     setup_logging()
-    init_db()
+    if engine_mod._engine is None:
+        db_path = _resolve_db_path(repo_root)
+        init_db(f"sqlite:///{db_path}")
+    else:
+        init_db()
     print("Database tables initialized.")
 
     ensure_sample_devices()
@@ -253,6 +301,121 @@ def bootstrap(repo_root: Path) -> int:
     return 0
 
 
+def _check_env_status(repo_root: Path) -> tuple[bool, bytes | None]:
+    """Inspect .env readiness without modifying files or os.environ.
+
+    Args:
+        repo_root: Path to the repository root directory.
+
+    Returns:
+        Tuple of ``(env_ready, hmac_key_bytes_or_none)``.
+    """
+    env_path = repo_root / ".env"
+    if not env_path.exists():
+        print("[PENDING] .env file not found (will be created during bootstrap).")
+        return False, None
+
+    print("[OK] .env file exists.")
+    content = env_path.read_text(encoding="utf-8")
+    enc_m = re.search(r"^SMART_LOCKER_ENC_KEY[ \t]*=[ \t]*(\S+)", content, flags=re.MULTILINE)
+    hmac_m = re.search(r"^SMART_LOCKER_HMAC_KEY[ \t]*=[ \t]*(\S+)", content, flags=re.MULTILINE)
+    fake_m = re.search(r"^SMART_LOCKER_FAKE_READER[ \t]*=[ \t]*(\S+)", content, flags=re.MULTILINE)
+
+    env_ready = True
+    hmac_bytes: bytes | None = None
+    if enc_m and hmac_m:
+        print("[OK] Encryption and HMAC keys configured.")
+        try:
+            hmac_bytes = base64.b64decode(hmac_m.group(1).strip())
+        except Exception:
+            hmac_bytes = None
+    else:
+        print("[PENDING] SMART_LOCKER_ENC_KEY or SMART_LOCKER_HMAC_KEY empty (will be generated).")
+        env_ready = False
+
+    if (fake_m and fake_m.group(1).lower() in {"1", "true", "yes", "on"}) or (
+        os.getenv("SMART_LOCKER_FAKE_READER", "").lower() in {"1", "true", "yes", "on"}
+    ):
+        print("[OK] SMART_LOCKER_FAKE_READER is enabled.")
+    else:
+        print("[INFO] SMART_LOCKER_FAKE_READER not enabled (will default to 1 for dev).")
+
+    return env_ready, hmac_bytes
+
+
+def _check_db_status(repo_root: Path, hmac_bytes: bytes | None) -> bool:
+    """Inspect SQLite readiness without creating or mutating the database file.
+
+    Args:
+        repo_root: Path to the repository root directory.
+        hmac_bytes: Decoded HMAC key bytes from ``.env`` if available.
+
+    Returns:
+        True if tables, sample devices, and preset fake cards exist.
+    """
+    db_path = _resolve_db_path(repo_root)
+    if not db_path.exists():
+        print(f"[PENDING] Database tables: {db_path.name} does not exist yet.")
+        print("[PENDING] Sample devices: database not initialized.")
+        print("[PENDING] Preset fake NFC cards: database not initialized.")
+        return False
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from scripts import seed_fake_nfc
+    from smart_locker.database.repositories import DeviceRepository, UserRepository
+    from smart_locker.security.hashing import compute_uid_hmac
+
+    db_ready = True
+    check_engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+        echo=False,
+    )
+    SessionLocal = sessionmaker(bind=check_engine, expire_on_commit=False)
+    try:
+        with SessionLocal() as session:
+            devices_found = [
+                DeviceRepository.find_by_pm(session, pm)
+                for pm in seed_fake_nfc.DEFAULT_PMS
+            ]
+            print("[OK] Database tables initialized.")
+            if all(d is not None for d in devices_found):
+                print(f"[OK] Sample devices exist ({', '.join(seed_fake_nfc.DEFAULT_PMS)}).")
+            else:
+                missing = [
+                    pm
+                    for pm, d in zip(seed_fake_nfc.DEFAULT_PMS, devices_found)
+                    if d is None
+                ]
+                print(f"[PENDING] Missing sample devices: {', '.join(missing)} (will be created).")
+                db_ready = False
+
+            if hmac_bytes is not None and len(hmac_bytes) == 32:
+                users_found = [
+                    UserRepository.find_by_uid_hmac(
+                        session, compute_uid_hmac(uid, hmac_bytes)
+                    )
+                    for uid in seed_fake_nfc.FAKE_CARD_UIDS
+                ]
+                if all(u is not None for u in users_found):
+                    print("[OK] Preset fake work cards are enrolled.")
+                else:
+                    print("[PENDING] Preset fake work cards not yet enrolled.")
+                    db_ready = False
+            else:
+                print("[PENDING] Cryptographic keys not loaded yet; cannot verify enrolled cards.")
+                db_ready = False
+    except Exception as exc:
+        print(f"[PENDING] Database status: {exc} (tables will be initialized during bootstrap).")
+        db_ready = False
+    finally:
+        check_engine.dispose()
+
+    return db_ready
+
+
 def run_check(repo_root: Path) -> int:
     """Verify dependencies and print status without mutating any files.
 
@@ -260,12 +423,10 @@ def run_check(repo_root: Path) -> int:
         repo_root: Path to the repository root directory.
 
     Returns:
-        0 if imports succeed, 1 if imports fail.
+        0 if the environment is fully bootstrapped and ready, 1 otherwise.
     """
     print("=== Smart Locker Development Environment Check ===")
-    all_ready = True
 
-    # Check dependencies
     try:
         import dotenv  # noqa: F401
         import fastapi  # noqa: F401
@@ -273,87 +434,30 @@ def run_check(repo_root: Path) -> int:
         import uvicorn  # noqa: F401
 
         import smart_locker.app  # noqa: F401
+
         print("[OK] Core Python dependencies and smart_locker package imported.")
     except ImportError as exc:
         print(f"[FAIL] Missing dependency: {exc}")
         return 1
 
-    # Check .env
-    env_path = repo_root / ".env"
-    if not env_path.exists():
-        print("[PENDING] .env file not found (will be created during bootstrap).")
-        all_ready = False
-    else:
-        print("[OK] .env file exists.")
-        content = env_path.read_text(encoding="utf-8")
-        enc_m = re.search(r"^SMART_LOCKER_ENC_KEY[ \t]*=[ \t]*(\S+)", content, flags=re.MULTILINE)
-        hmac_m = re.search(r"^SMART_LOCKER_HMAC_KEY[ \t]*=[ \t]*(\S+)", content, flags=re.MULTILINE)
-        fake_m = re.search(r"^SMART_LOCKER_FAKE_READER[ \t]*=[ \t]*(\S+)", content, flags=re.MULTILINE)
-
-        if enc_m and hmac_m:
-            print("[OK] Encryption and HMAC keys configured.")
-        else:
-            print("[PENDING] SMART_LOCKER_ENC_KEY or SMART_LOCKER_HMAC_KEY empty (will be generated).")
-            all_ready = False
-
-        if (fake_m and fake_m.group(1).lower() in {"1", "true", "yes", "on"}) or (
-            os.getenv("SMART_LOCKER_FAKE_READER", "").lower() in {"1", "true", "yes", "on"}
-        ):
-            print("[OK] SMART_LOCKER_FAKE_READER is enabled.")
-        else:
-            print("[INFO] SMART_LOCKER_FAKE_READER not enabled (will default to 1 for dev).")
-
-    # Check database and seeded data
-    try:
-        from scripts import seed_fake_nfc
-        from smart_locker.database.engine import get_session
-        from smart_locker.database.repositories import DeviceRepository, UserRepository
-        from smart_locker.security.hashing import compute_uid_hmac
-        from smart_locker.security.key_manager import key_manager
-
-        with get_session() as session:
-            devices_found = [
-                DeviceRepository.find_by_pm(session, pm)
-                for pm in seed_fake_nfc.DEFAULT_PMS
-            ]
-            if all(d is not None for d in devices_found):
-                print(f"[OK] Sample devices exist ({', '.join(seed_fake_nfc.DEFAULT_PMS)}).")
-            else:
-                missing = [pm for pm, d in zip(seed_fake_nfc.DEFAULT_PMS, devices_found) if d is None]
-                print(f"[PENDING] Missing sample devices: {', '.join(missing)} (will be created).")
-                all_ready = False
-
-            try:
-                hmac_key = key_manager.hmac_key
-                users_found = [
-                    UserRepository.find_by_uid_hmac(session, compute_uid_hmac(uid, hmac_key))
-                    for uid in seed_fake_nfc.FAKE_CARD_UIDS
-                ]
-                if all(u is not None for u in users_found):
-                    print("[OK] Preset fake work cards are enrolled.")
-                else:
-                    print("[PENDING] Preset fake work cards not yet enrolled.")
-                    all_ready = False
-            except Exception:
-                print("[INFO] Cryptographic keys not loaded yet; cannot verify enrolled cards.")
-                all_ready = False
-    except Exception as exc:
-        print(f"[PENDING] Database status: {exc} (tables will be initialized during bootstrap).")
-        all_ready = False
+    env_ready, hmac_bytes = _check_env_status(repo_root)
+    db_ready = _check_db_status(repo_root, hmac_bytes)
+    all_ready = env_ready and db_ready
 
     if all_ready:
         print("\nStatus: Ready for local development.")
-    else:
-        print("\nStatus: Pending bootstrap. Run 'python -m scripts.bootstrap_dev' to complete setup.")
+        return 0
 
-    return 0
+    print("\nStatus: Pending bootstrap. Run 'python -m scripts.bootstrap_dev' to complete setup.")
+    return 1
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
     """Parse CLI options and run dev bootstrap or check.
 
     Args:
         argv: Optional argument list (defaults to sys.argv[1:]).
+        repo_root: Optional repository root override (defaults to project root).
 
     Returns:
         Exit code: 0 on success, non-zero on error.
@@ -370,12 +474,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    repo_root = Path(__file__).resolve().parent.parent
+    root = repo_root if repo_root is not None else Path(__file__).resolve().parent.parent
 
     if args.check:
-        return run_check(repo_root)
+        return run_check(root)
 
-    return bootstrap(repo_root)
+    try:
+        return bootstrap(root)
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

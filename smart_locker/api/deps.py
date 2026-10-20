@@ -310,18 +310,24 @@ def _kiosk_display_snapshot() -> dict[str, Any]:
     return {"screen": screen, "label": label, "occupied": occupied}
 
 
-def _last_update_status(base_dir: Path = BASE_DIR) -> dict[str, Any] | None:
+def _last_update_status(base_dir: Path | None = None) -> dict[str, Any] | None:
     """Read ``logs/update-status.json`` if present (best-effort).
 
     Used by the public health probe so the kiosk overlay can see
     success vs rollback after the in-memory admin session is gone.
 
     Args:
-        base_dir: Project root that holds ``logs/``.
+        base_dir: Project root that holds ``logs/``. When omitted, resolves
+            ``smart_locker.api.routes.BASE_DIR`` at call time so tests can
+            monkeypatch ``routes.BASE_DIR``.
 
     Returns:
         Parsed status dict, or ``None`` if the marker is missing/unreadable.
     """
+    if base_dir is None:
+        from smart_locker.api import routes as routes_module
+
+        base_dir = routes_module.BASE_DIR
     path = base_dir / "logs" / "update-status.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
