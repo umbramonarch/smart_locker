@@ -14,6 +14,7 @@ from __future__ import annotations
 import enum
 import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -43,10 +44,10 @@ class TapResult:
     """
 
     event: str | None
-    payload: dict = field(default_factory=dict)
+    payload: dict[str, Any] = field(default_factory=dict)
     cli_message: str = ""
 
-    def to_sse(self) -> dict | None:
+    def to_sse(self) -> dict[str, Any] | None:
         """Return the dict pushed to the SSE queue, or None to skip."""
         if self.event is None:
             return None

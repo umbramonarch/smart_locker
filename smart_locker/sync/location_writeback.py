@@ -24,9 +24,12 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from openpyxl import load_workbook
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from config.settings import in_locker_token
@@ -69,7 +72,7 @@ class WritebackResult:
 
 
 _last_writeback_lock = threading.Lock()
-_last_writeback: dict | None = None
+_last_writeback: dict[str, Any] | None = None
 
 
 def _remember_writeback(result: WritebackResult) -> None:
@@ -89,7 +92,7 @@ def _remember_writeback(result: WritebackResult) -> None:
         _last_writeback = snapshot
 
 
-def last_writeback() -> dict | None:
+def last_writeback() -> dict[str, Any] | None:
     """Return the last Location write-back snapshot, or None if none yet.
 
     Returns:
@@ -132,7 +135,7 @@ def _location_value(device: Device) -> str | None:
 _FORMULA_MARKERS = frozenset("=+-@")
 
 
-def _stored_location_text(value) -> str:
+def _stored_location_text(value: Any) -> str:
     """Normalize a Location cell, stripping a leading text-indicator apostrophe.
 
     Args:
@@ -147,7 +150,7 @@ def _stored_location_text(value) -> str:
     return text
 
 
-def _assign_location_text(cell, new_value: str) -> None:
+def _assign_location_text(cell: Any, new_value: str) -> None:
     """Write Location as Excel text so ``=+@-`` cannot become a formula.
 
     Args:
@@ -161,7 +164,7 @@ def _assign_location_text(cell, new_value: str) -> None:
     cell.data_type = "s"
 
 
-def _cell_text(value) -> str:
+def _cell_text(value: Any) -> str:
     """Normalize an Excel cell to a stripped string.
 
     Args:
@@ -331,7 +334,7 @@ def _write_once(path: Path, wanted: dict[str, str]) -> WritebackResult:
 
 
 def write_location_values(
-    source_path: str | Path, wanted: dict[str, str], *, engine=None
+    source_path: str | Path, wanted: dict[str, str], *, engine: Engine | None = None
 ) -> WritebackResult:
     """Write PM → Location cells. Never raises.
 
@@ -431,7 +434,7 @@ def write_location_values(
             _remember_writeback(result)
 
 
-def _call_with_timeout(fn, timeout: float, *args):
+def _call_with_timeout(fn: Callable[..., Any], timeout: float, *args: Any) -> Any:
     """Run ``fn`` in a worker thread and abort waiting after ``timeout``.
 
     The worker cannot be killed; the caller returns so the kiosk is not
@@ -449,8 +452,8 @@ def _call_with_timeout(fn, timeout: float, *args):
         TimeoutError: Worker still running after ``timeout``.
         Exception: Whatever ``fn`` raised.
     """
-    box: list = []
-    err: list = []
+    box: list[Any] = []
+    err: list[Exception] = []
 
     def _run() -> None:
         try:
@@ -501,7 +504,7 @@ def write_location(session: Session, source_path: str | Path) -> WritebackResult
     return write_location_values(source_path, _wanted_by_pm(session))
 
 
-def write_location_with_engine(engine, source_path: str | Path) -> WritebackResult:
+def write_location_with_engine(engine: Engine, source_path: str | Path) -> WritebackResult:
     """Write Location using a short-lived session on ``engine``. Never raises.
 
     Args:

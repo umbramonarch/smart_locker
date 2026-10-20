@@ -24,6 +24,7 @@ from smart_locker.database.models import (
     TransactionType,
     User,
 )
+from smart_locker.domain.identifiers import pm_match_key
 
 logger = logging.getLogger(__name__)
 
@@ -294,8 +295,6 @@ class DeviceRepository:
         ).scalar_one_or_none()
         if found is not None:
             return found
-        from smart_locker.sync.source_import import pm_match_key
-
         key = pm_match_key(want)
         return session.execute(
             select(Device).where(func.lower(Device.pm_number) == key)

@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from config.settings import calibration_warn_days
+from smart_locker.domain.dates import parse_calibration_due
 
 logger = logging.getLogger(__name__)
 
@@ -34,24 +35,7 @@ def _as_date(due: date | datetime | str | None) -> date | None:
     Returns:
         The due date, or None when absent or unparseable.
     """
-    if due is None:
-        return None
-    if isinstance(due, datetime):
-        return due.date()
-    if isinstance(due, date):
-        return due
-    if isinstance(due, str):
-        text = due.strip()
-        try:
-            return date.fromisoformat(text)
-        except ValueError:
-            pass
-        # Sheet-style strings (DD.MM.YYYY, DD/MM/YYYY) share the catalog
-        # parser so a caller handing us sheet text does not fail open.
-        from smart_locker.sync.source_import import parse_date
-
-        return parse_date(text)
-    return None
+    return parse_calibration_due(due)
 
 
 def days_left(

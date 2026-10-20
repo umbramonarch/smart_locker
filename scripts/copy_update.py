@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import TextIO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PAYLOAD_DIRNAME = "locker-updates"
@@ -105,7 +106,7 @@ def missing_wheel_names(
 
 
 def warn_missing_wheels(
-    repo: Path, *, file: object | None = None
+    repo: Path, *, file: TextIO | None = None
 ) -> list[str]:
     """Print a warning for packages with no wheel; never aborts the copy.
 

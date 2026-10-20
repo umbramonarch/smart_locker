@@ -176,11 +176,11 @@ def main() -> None:
         _bind(uid, args.pm, args.force)
         return
 
-    uid = _read_uid_from_reader()
-    if uid is None:
+    tapped_uid = _read_uid_from_reader()
+    if tapped_uid is None:
         raise SystemExit(1)
-    print(f"Tag detected (UID: {_mask_uid(uid)})")
-    _bind(uid, args.pm, args.force)
+    print(f"Tag detected (UID: {_mask_uid(tapped_uid)})")
+    _bind(tapped_uid, args.pm, args.force)
 
 
 if __name__ == "__main__":

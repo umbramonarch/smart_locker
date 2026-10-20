@@ -13,6 +13,7 @@ import logging
 import queue
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from smartcard.ReaderMonitoring import ReaderObserver
 
@@ -39,7 +40,7 @@ class ReaderEvent:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class LockerReaderObserver(ReaderObserver):
+class LockerReaderObserver(ReaderObserver):  # type: ignore[misc]  # pyscard ships no stubs
     """Monitors NFC reader USB connect/disconnect events via pyscard.
 
     Implements the ReaderObserver interface from pyscard's ReaderMonitor.
@@ -49,14 +50,14 @@ class LockerReaderObserver(ReaderObserver):
 
     def __init__(
         self,
-        event_queue: queue.Queue,
+        event_queue: queue.Queue[Any],
         reader_filter: str = "ACR1252",
     ) -> None:
         super().__init__()
         self._queue = event_queue
         self._reader_filter = reader_filter
 
-    def update(self, observable, actions) -> None:
+    def update(self, observable: Any, actions: tuple[Any, Any]) -> None:
         """Handle reader connect/disconnect notifications from pyscard's ReaderMonitor.
 
         Args:

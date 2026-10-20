@@ -19,13 +19,22 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 from zipfile import BadZipFile
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
+from sqlalchemy.engine import Engine
 
 from config.settings import id_header_extras, in_locker_token, location_header_extras
 from smart_locker.database.repositories import DeviceRepository
+
+# Redundant aliases re-export the domain helpers so existing
+# ``smart_locker.sync.source_import`` callers keep working.
+from smart_locker.domain.dates import parse_calibration_due as parse_calibration_due
+from smart_locker.domain.dates import parse_date as parse_date
+from smart_locker.domain.identifiers import normalize_pm as normalize_pm
+from smart_locker.domain.identifiers import pm_match_key as pm_match_key
 
 logger = logging.getLogger(__name__)
 
@@ -160,45 +169,6 @@ class CatalogReadError(Exception):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def normalize_pm(value) -> str:
-    """Canonical PM text: strip, drop Excel ``1001.0`` float tails.
-
-    Args:
-        value: Raw Excel or SQLite PM cell.
-
-    Returns:
-        Stripped PM string, integer-valued floats without ``.0``.
-    """
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return str(value).strip()
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        if value == int(value):
-            return str(int(value))
-        return str(value).strip()
-    text = str(value).strip()
-    if text.endswith(".0"):
-        head = text[:-2]
-        if head.isdigit() or (head.startswith("-") and head[1:].isdigit()):
-            return head
-    return text
-
-
-def pm_match_key(value) -> str:
-    """Case-folded join key for Inventory / write-back / import.
-
-    Args:
-        value: Raw PM cell or SQLite ``pm_number``.
-
-    Returns:
-        ``normalize_pm`` then ``casefold``.
-    """
-    return normalize_pm(value).casefold()
-
-
 def is_in_locker_location(value: str) -> bool:
     """Return True when a Location cell means the device is in the locker.
 
@@ -249,35 +219,6 @@ def find_column(headers: list[str], candidates: list[str]) -> int | None:
     return None
 
 
-def parse_date(value) -> date | None:
-    """Parse a date from an Excel cell value (datetime object or string).
-
-    Handles native ``datetime``/``date`` objects (common in openpyxl) and
-    string values in DD.MM.YYYY, YYYY-MM-DD, or DD/MM/YYYY format.
-
-    Args:
-        value: Cell value from openpyxl — may be datetime, date, str, or None.
-
-    Returns:
-        A ``date`` object, or None if the value is empty or unparseable.
-    """
-    if value is None:
-        return None
-    if isinstance(value, date) and not isinstance(value, datetime):
-        return value
-    if isinstance(value, datetime):
-        return value.date()
-    text = str(value).strip()
-    if not text:
-        return None
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
 def _detect_columns(
     headers: list[str],
     overrides: dict[str, str] | None = None,
@@ -312,7 +253,7 @@ def _detect_columns(
     }
 
 
-def _cell_str(row, idx: int | None) -> str | None:
+def _cell_str(row: tuple[Any, ...], idx: int | None) -> str | None:
     """Read a cell as a stripped string, or None.
 
     Args:
@@ -332,7 +273,7 @@ def _cell_str(row, idx: int | None) -> str | None:
 def _load_rows(
     path: Path,
     sheet_name: str | None = None,
-) -> tuple[list | None, str | None]:
+) -> tuple[list[tuple[Any, ...]] | None, str | None]:
     """Copy the workbook to a temp file and return ``(rows, error)``.
 
     Copying first lets the read succeed when Excel has the share file open.
@@ -384,7 +325,7 @@ def _load_rows(
 
 
 def _catalog_from_row(
-    row,
+    row: tuple[Any, ...],
     cols: dict[str, int | None],
     compose_name: bool,
     default_type: str,
@@ -499,7 +440,7 @@ def lookup_catalog_by_pm(
 # ---------------------------------------------------------------------------
 
 def import_from_source_excel(
-    engine,
+    engine: Engine,
     source_path: str | Path,
     sheet_name: str | None = None,
     dry_run: bool = False,
@@ -591,7 +532,7 @@ def import_from_source_excel(
                     holder = DeviceRepository.find_by_serial(session, serial)
                     if holder is not None and holder.id != existing.id:
                         serial = None
-                updates: dict = {}
+                updates: dict[str, Any] = {}
                 if "name" in catalog.present:
                     updates["name"] = catalog.name
                 if "device_type" in catalog.present and catalog.device_type:
