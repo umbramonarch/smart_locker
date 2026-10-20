@@ -17,7 +17,7 @@ import logging
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from config.settings import MAX_LOCKER_SLOT, asset_label
+from config.settings import asset_label, max_locker_slot
 from smart_locker.database.models import Device, DeviceStatus
 from smart_locker.database.repositories import DeviceRepository
 from smart_locker.sync.inventory_reader import InventoryReadError, read_inventory
@@ -58,8 +58,9 @@ def _require_valid_slot(locker_slot: int) -> None:
     Raises:
         InvalidSlot: locker_slot is not in 1..MAX_LOCKER_SLOT.
     """
-    if not isinstance(locker_slot, int) or locker_slot < 1 or locker_slot > MAX_LOCKER_SLOT:
-        raise InvalidSlot(f"Slot must be between 1 and {MAX_LOCKER_SLOT}.")
+    ceiling = max_locker_slot()
+    if not isinstance(locker_slot, int) or locker_slot < 1 or locker_slot > ceiling:
+        raise InvalidSlot(f"Slot must be between 1 and {ceiling}.")
 
 
 def register_locker_device(
