@@ -25,7 +25,7 @@
     "/api/config": {
       "get": {
         "summary": "Public Config",
-        "description": "Site overlay for the kiosk and dashboard (no auth).\n\nReturns the display noun for the locker join key. Storage and JSON still\nuse ``pm_number``. Excel header extras are not needed in the browser.\n\nReturns:\n    dict: ``asset_label`` from ``SMART_LOCKER_ASSET_LABEL``, the borrow\n    limit, and the calibration due-soon window in days.",
+        "description": "Site overlay for the kiosk and dashboard (no auth).\n\nReturns the display noun for the locker join key. Storage and JSON still\nuse ``pm_number``. Excel header extras are not needed in the browser.\n\nReturns:\n    dict: ``asset_label``, the borrow limit, the calibration due-soon\n    window in days, the default number of visible locker slots, and the\n    maximum locker slot, each read from its ``config.settings`` getter.",
         "operationId": "public_config_api_config_get",
         "responses": {
           "200": {
@@ -64,23 +64,6 @@
         }
       }
     },
-    "/api/events": {
-      "get": {
-        "summary": "Sse Events",
-        "description": "Server-Sent Events stream for NFC and session events.\n\nLoopback only (kiosk Chromium). A LAN EventSource must not observe\nauth_success or other session identity. Each client gets its own\nqueue so a second EventSource cannot steal events from the kiosk.\nKeepalive comments every 15 seconds.\n\nReturns:\n    StreamingResponse: An SSE text/event-stream response.\n\nRaises:\n    HTTPException: 403 if the client is not loopback; 503 if the\n        app context is not ready.",
-        "operationId": "sse_events_api_events_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/dev/status": {
       "get": {
         "summary": "Dev Status",
@@ -91,7 +74,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Dev Status Api Dev Status Get"
+                }
               }
             }
           }
@@ -118,7 +107,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Dev Tap Api Dev Tap Post"
+                }
               }
             }
           },
@@ -135,6 +130,23 @@
         }
       }
     },
+    "/api/events": {
+      "get": {
+        "summary": "Sse Events",
+        "description": "Server-Sent Events stream for NFC and session events.\n\nLoopback only (kiosk Chromium). A LAN EventSource must not observe\nauth_success or other session identity. Each client gets its own\nqueue so a second EventSource cannot steal events from the kiosk.\nKeepalive comments every 15 seconds.\n\nReturns:\n    StreamingResponse: An SSE text/event-stream response.\n\nRaises:\n    HTTPException: 403 if the client is not loopback; 503 if the\n        app context is not ready.",
+        "operationId": "sse_events_api_events_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/session": {
       "get": {
         "summary": "Get Session Status",
@@ -145,7 +157,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Session Status Api Session Get"
+                }
               }
             }
           }
@@ -162,7 +178,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response End Session Api Session End Post"
+                }
               }
             }
           }
@@ -179,7 +201,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Touch Session Api Session Touch Post"
+                }
               }
             }
           }
@@ -196,41 +224,14 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/devices": {
-      "get": {
-        "summary": "List Admin Devices",
-        "description": "Every locker unit for the admin manage list (bind, unbind, slot).\n\nUnlike the kiosk ``GET /api/devices`` \u2014 which feeds the borrow/return\ngrids \u2014 this feed includes rows with no sticker yet: binding one is\nwhat the list is for. Same record shape plus the internal ``id`` the\nbind-tag endpoints key on.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    list[dict]: One dict per locker device, ordered by name.\n\nRaises:\n    HTTPException: 403 if not admin.",
-        "operationId": "list_admin_devices_api_admin_devices_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/admin/devices/registerable": {
-      "get": {
-        "summary": "List Registerable Devices",
-        "description": "Excel catalog rows the kiosk Register Device screen can offer (admin).\n\nEvery source row with a non-empty equipment id that is not already a\nlocker device, sorted by name \u2014 the add-step picker filters this list.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    list[dict]: ``pm_number``, ``name``, ``manufacturer``, ``model``\n        per eligible row.\n\nRaises:\n    HTTPException: 403 if not admin, 400 if the source path is unset,\n        503 when the workbook is missing or unreadable.",
-        "operationId": "list_registerable_devices_api_admin_devices_registerable_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Devices Api Devices Get"
+                }
               }
             }
           }
@@ -258,7 +259,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Borrow Device Api Devices  Device Id  Borrow Post"
+                }
               }
             }
           },
@@ -296,7 +301,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Return Device Api Devices  Device Id  Return Post"
+                }
               }
             }
           },
@@ -334,7 +343,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Transfer Device Api Devices  Device Id  Transfer Post"
+                }
               }
             }
           },
@@ -371,7 +384,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Start Registration Api Register Post"
+                }
               }
             }
           },
@@ -398,7 +415,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Cancel Registration Api Register Cancel Post"
+                }
               }
             }
           }
@@ -415,7 +438,107 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": "object",
+                  "title": "Response Get Registrants Api Registrants Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/kiosk/display": {
+      "post": {
+        "summary": "Kiosk Display Heartbeat",
+        "description": "Record the screen the kiosk is showing (loopback / kiosk Chromium).\n\nThe dashboard Display tab polls this snapshot. This endpoint does not\nchange kiosk navigation. A missing AppContext is a no-op, not a 500.\n\nArgs:\n    body: Screen id from the kiosk (``idle``, ``main-menu``, ``borrow``, \u2026).\n\nReturns:\n    dict: ``ok`` true after the id is stored (or skipped).",
+        "operationId": "kiosk_display_heartbeat_api_kiosk_display_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KioskDisplayBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Kiosk Display Heartbeat Api Kiosk Display Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices": {
+      "get": {
+        "summary": "List Admin Devices",
+        "description": "Every locker unit for the admin manage list (bind, unbind, slot).\n\nUnlike the kiosk ``GET /api/devices`` \u2014 which feeds the borrow/return\ngrids \u2014 this feed includes rows with no sticker yet: binding one is\nwhat the list is for. Same record shape plus the internal ``id`` the\nbind-tag endpoints key on.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    list[dict]: One dict per locker device, ordered by name.\n\nRaises:\n    HTTPException: 403 if not admin.",
+        "operationId": "list_admin_devices_api_admin_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Admin Devices Api Admin Devices Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/registerable": {
+      "get": {
+        "summary": "List Registerable Devices",
+        "description": "Excel catalog rows the kiosk Register Device screen can offer (admin).\n\nEvery source row with a non-empty equipment id that is not already a\nlocker device, sorted by name \u2014 the add-step picker filters this list.\n\nArgs:\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    list[dict]: ``pm_number``, ``name``, ``manufacturer``, ``model``\n        per eligible row.\n\nRaises:\n    HTTPException: 403 if not admin, 400 if the source path is unset,\n        503 when the workbook is missing or unreadable.",
+        "operationId": "list_registerable_devices_api_admin_devices_registerable_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Registerable Devices Api Admin Devices Registerable Get"
+                }
               }
             }
           }
@@ -444,7 +567,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Start Admin Session Api Admin Session Post"
+                }
               }
             }
           },
@@ -481,7 +608,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Start Admin Registration Api Admin Register Post"
+                }
               }
             }
           },
@@ -518,7 +649,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Register Locker Device Api Admin Devices Register Post"
+                }
               }
             }
           },
@@ -566,7 +701,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Device Slot Api Admin Devices  Device Id  Slot Post"
+                }
               }
             }
           },
@@ -604,7 +743,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Start Device Tag Bind Api Admin Devices  Device Id  Bind Tag Post"
+                }
               }
             }
           },
@@ -642,7 +785,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Unbind Device Tag Api Admin Devices  Device Id  Unbind Tag Post"
+                }
               }
             }
           },
@@ -669,7 +818,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Trigger Source Sync Api Admin Sync Source Post"
+                }
               }
             }
           }
@@ -686,7 +839,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Preview Source Sync Api Admin Sync Preview Post"
+                }
               }
             }
           }
@@ -703,7 +860,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Sync Status Api Admin Sync Status Get"
+                }
               }
             }
           }
@@ -737,7 +898,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Update Status Api Admin Update Status Get"
+                }
               }
             }
           }
@@ -754,7 +919,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Trigger Update Api Admin Update Post"
+                }
               }
             }
           }
@@ -771,7 +940,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Admin Stop System Api Admin Stop System Post"
+                }
               }
             }
           }
@@ -788,47 +961,10 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/kiosk/display": {
-      "post": {
-        "summary": "Kiosk Display Heartbeat",
-        "description": "Record the screen the kiosk is showing (loopback / kiosk Chromium).\n\nThe dashboard Display tab polls this snapshot. This endpoint does not\nchange kiosk navigation. A missing AppContext is a no-op, not a 500.\n\nArgs:\n    body: Screen id from the kiosk (``idle``, ``main-menu``, ``borrow``, \u2026).\n\nReturns:\n    dict: ``ok`` true after the id is stored (or skipped).",
-        "operationId": "kiosk_display_heartbeat_api_kiosk_display_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/KioskDisplayBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
                 "schema": {
                   "additionalProperties": true,
                   "type": "object",
-                  "title": "Response Kiosk Display Heartbeat Api Kiosk Display Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "title": "Response Admin Shutdown Api Admin Shutdown Post"
                 }
               }
             }
@@ -867,7 +1003,14 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Dashboard Inventory Api Dashboard Inventory Get"
+                }
               }
             }
           }
@@ -884,7 +1027,14 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Dashboard Devices Api Dashboard Devices Get"
+                }
               }
             }
           }
@@ -901,7 +1051,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Owners Api Dashboard Owners Get"
+                }
               }
             }
           }
@@ -928,7 +1082,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Set Owner Api Dashboard Owner Post"
+                }
               }
             }
           },
@@ -965,7 +1123,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Bind Tag Api Dashboard Bind Tag Post"
+                }
               }
             }
           },
@@ -1002,7 +1164,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Unbind Tag Api Dashboard Unbind Tag Post"
+                }
               }
             }
           },
@@ -1029,7 +1195,14 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Dashboard Transactions Api Dashboard Transactions Get"
+                }
               }
             }
           }
@@ -1046,7 +1219,14 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Dashboard Users Api Dashboard Users Get"
+                }
               }
             }
           }
@@ -1084,7 +1264,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Rename User Api Dashboard Users  User Id  Name Post"
+                }
               }
             }
           },
@@ -1132,7 +1316,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Set User Role Api Dashboard Users  User Id  Role Post"
+                }
               }
             }
           },
@@ -1170,7 +1358,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Remove User Api Dashboard Users  User Id  Remove Post"
+                }
               }
             }
           },
@@ -1207,7 +1399,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Arm User Registration Api Dashboard Users Register Post"
+                }
               }
             }
           },
@@ -1245,7 +1441,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Registration Status Api Dashboard Users Register  Token  Get"
+                }
               }
             }
           },
@@ -1283,7 +1483,11 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Registration Cancel Api Dashboard Users Register  Token  Cancel Post"
+                }
               }
             }
           },
@@ -1364,7 +1568,6 @@
           },
           "locker_slot": {
             "type": "integer",
-            "maximum": 48.0,
             "minimum": 1.0,
             "title": "Locker Slot"
           }
@@ -1397,7 +1600,6 @@
         "properties": {
           "locker_slot": {
             "type": "integer",
-            "maximum": 48.0,
             "minimum": 1.0,
             "title": "Locker Slot"
           }
