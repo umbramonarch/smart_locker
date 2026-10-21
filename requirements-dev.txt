@@ -1,5 +1,5 @@
 # Development, linting, type-checking, security, dead-code, and dependency tools
-ruff==0.16.4
+ruff==0.17.1
 mypy==1.15.0
 pytest-cov==6.0.0
 pre-commit==4.1.0
