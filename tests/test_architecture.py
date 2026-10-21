@@ -2,7 +2,8 @@
 File: test_architecture.py
 Description: AST-based architecture tests. Enforce the layered import
              boundaries across smart_locker/, keep SQLAlchemy select(...) out of
-             the API route modules, and check the dynamic GET /api/config contract.
+             the API route modules, check the dynamic GET /api/config contract,
+             and pin docs/openapi.json to the live FastAPI schema.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_architecture.py -v
        Imports are collected with ast.walk, so function-level (lazy) imports
@@ -10,6 +11,7 @@ Notes: Run with: python -m pytest tests/test_architecture.py -v
 """
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -17,8 +19,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from smart_locker.api.routes import router
+from smart_locker.api.server import create_app
 
-PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "smart_locker"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PACKAGE_ROOT = REPO_ROOT / "smart_locker"
 PACKAGE_NAME = PACKAGE_ROOT.name
 API_DIR = PACKAGE_ROOT / "api"
 
@@ -44,6 +48,7 @@ CONFIG_ENV_VARS = (
     "SMART_LOCKER_MIN_SLOTS",
     "SMART_LOCKER_MAX_LOCKER_SLOT",
     "SMART_LOCKER_PENDING_BIND_TTL",
+    "SMART_LOCKER_SESSION_TIMEOUT",
 )
 
 CONFIG_KEYS = {
@@ -53,6 +58,7 @@ CONFIG_KEYS = {
     "default_visible_slots",
     "max_locker_slot",
     "pending_bind_ttl_seconds",
+    "session_timeout_seconds",
 }
 
 
@@ -241,6 +247,7 @@ class TestConfigEndpointContract:
             "default_visible_slots": 12,
             "max_locker_slot": 48,
             "pending_bind_ttl_seconds": 60,
+            "session_timeout_seconds": 120,
         }
 
     def test_env_changes_apply_without_restart(self, config_client, monkeypatch):
@@ -254,6 +261,7 @@ class TestConfigEndpointContract:
         monkeypatch.setenv("SMART_LOCKER_MIN_SLOTS", "20")
         monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "60")
         monkeypatch.setenv("SMART_LOCKER_PENDING_BIND_TTL", "90")
+        monkeypatch.setenv("SMART_LOCKER_SESSION_TIMEOUT", "300")
 
         after = config_client.get("/api/config").json()
 
@@ -264,5 +272,21 @@ class TestConfigEndpointContract:
             "default_visible_slots": 20,
             "max_locker_slot": 60,
             "pending_bind_ttl_seconds": 90,
+            "session_timeout_seconds": 300,
         }
         assert after != before
+
+
+class TestOpenApiSchemaExport:
+    """docs/openapi.json must stay identical to the live FastAPI schema."""
+
+    def test_openapi_json_matches_live_schema(self):
+        """Full dict equality: any route, docstring, or schema drift fails CI.
+
+        FastAPI embeds each route handler's docstring as the operation's
+        ``description``, so even a wording tweak drifts the exported schema.
+        Regenerate the file with ``python -m scripts.export_openapi``.
+        """
+        exported = json.loads((REPO_ROOT / "docs" / "openapi.json").read_text(encoding="utf-8"))
+
+        assert exported == create_app().openapi()

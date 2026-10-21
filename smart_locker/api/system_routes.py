@@ -30,6 +30,7 @@ from config.settings import (
     max_borrows,
     max_locker_slot,
     pending_bind_ttl_seconds,
+    session_timeout_seconds,
 )
 from smart_locker.database.engine import check_database_health
 from smart_locker.nfc.factory import fake_reader_enabled
@@ -65,8 +66,9 @@ def public_config() -> dict[str, Any]:
     Returns:
         dict: ``asset_label``, the borrow limit, the calibration due-soon
         window in days, the default number of visible locker slots, the
-        maximum locker slot, and the pending device-tag bind TTL in seconds,
-        each read from its ``config.settings`` getter.
+        maximum locker slot, the pending device-tag bind TTL in seconds, and
+        the kiosk session idle timeout in seconds, each read from its
+        ``config.settings`` getter.
     """
     return {
         "asset_label": asset_label(),
@@ -75,6 +77,7 @@ def public_config() -> dict[str, Any]:
         "default_visible_slots": default_visible_slots(),
         "max_locker_slot": max_locker_slot(),
         "pending_bind_ttl_seconds": pending_bind_ttl_seconds(),
+        "session_timeout_seconds": session_timeout_seconds(),
     }
 
 

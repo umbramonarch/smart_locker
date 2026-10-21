@@ -21,6 +21,7 @@ CONFIG_KEYS = {
     "default_visible_slots",
     "max_locker_slot",
     "pending_bind_ttl_seconds",
+    "session_timeout_seconds",
 }
 
 
@@ -36,6 +37,7 @@ class TestConfigContract:
             "SMART_LOCKER_MIN_SLOTS",
             "SMART_LOCKER_MAX_LOCKER_SLOT",
             "SMART_LOCKER_PENDING_BIND_TTL",
+            "SMART_LOCKER_SESSION_TIMEOUT",
         ):
             monkeypatch.delenv(name, raising=False)
 
@@ -50,6 +52,7 @@ class TestConfigContract:
         assert body["default_visible_slots"] == 12
         assert body["max_locker_slot"] == 48
         assert body["pending_bind_ttl_seconds"] == 60
+        assert body["session_timeout_seconds"] == 120
 
     def test_config_reflects_env_changes_without_restart(self, client, mock_context, monkeypatch):
         """Every key follows its env var on the next request."""
@@ -59,6 +62,7 @@ class TestConfigContract:
         monkeypatch.setenv("SMART_LOCKER_MIN_SLOTS", "20")
         monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "60")
         monkeypatch.setenv("SMART_LOCKER_PENDING_BIND_TTL", "90")
+        monkeypatch.setenv("SMART_LOCKER_SESSION_TIMEOUT", "300")
 
         body = client.get("/api/config").json()
 
@@ -69,7 +73,29 @@ class TestConfigContract:
             "default_visible_slots": 20,
             "max_locker_slot": 60,
             "pending_bind_ttl_seconds": 90,
+            "session_timeout_seconds": 300,
         }
+
+
+class TestDynamicSessionTimeout:
+    """GET /api/config exposes the kiosk session idle timeout, clamped at 1."""
+
+    def test_setenv_session_timeout_updates_config(self, client, mock_context, monkeypatch):
+        """SMART_LOCKER_SESSION_TIMEOUT=300 reaches the kiosk on the next request."""
+        monkeypatch.setenv("SMART_LOCKER_SESSION_TIMEOUT", "300")
+
+        body = client.get("/api/config").json()
+
+        assert body["session_timeout_seconds"] == 300
+
+    @pytest.mark.parametrize("raw", ["0", "-5"])
+    def test_session_timeout_below_one_clamps_to_one(self, client, mock_context, monkeypatch, raw):
+        """Values below 1 clamp to 1 so the inactivity countdown always arms."""
+        monkeypatch.setenv("SMART_LOCKER_SESSION_TIMEOUT", raw)
+
+        body = client.get("/api/config").json()
+
+        assert body["session_timeout_seconds"] == 1
 
 
 class TestDynamicSlotCeiling:

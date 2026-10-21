@@ -58,7 +58,8 @@ function applyAssetLabels(label) {
 }
 
 /**
- * Load SMART_LOCKER_ASSET_LABEL and pending bind TTL from the backend. Demo mode keeps the defaults.
+ * Load SMART_LOCKER_ASSET_LABEL, session timeout, and pending bind TTL from the backend.
+ * Demo mode keeps the defaults.
  * @returns {Promise<void>}
  */
 async function loadSiteConfig() {
@@ -68,6 +69,10 @@ async function loadSiteConfig() {
     if (!res.ok) return;
     const cfg = await res.json();
     if (cfg && typeof cfg.asset_label === 'string') applyAssetLabels(cfg.asset_label);
+    if (cfg && typeof cfg.session_timeout_seconds === 'number' && cfg.session_timeout_seconds >= 1) {
+      S.cdSeconds = Math.floor(cfg.session_timeout_seconds);
+      S.cdWarnAt = Math.min(10, S.cdSeconds - 1);
+    }
     if (cfg && typeof cfg.pending_bind_ttl_seconds === 'number' && cfg.pending_bind_ttl_seconds >= 1) {
       S.pendingBindTtlSeconds = cfg.pending_bind_ttl_seconds;
     }

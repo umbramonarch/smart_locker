@@ -71,10 +71,6 @@ class SessionManager:
             return self._timeout_override
         return session_timeout_seconds()
 
-    @_timeout.setter
-    def _timeout(self, value: int | None) -> None:
-        self._timeout_override = value
-
     @property
     def current_session(self) -> UserSession | None:
         """Return the active session, or None if expired or no session exists.

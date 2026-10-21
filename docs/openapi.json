@@ -25,7 +25,7 @@
     "/api/config": {
       "get": {
         "summary": "Public Config",
-        "description": "Site overlay for the kiosk and dashboard (no auth).\n\nReturns the display noun for the locker join key. Storage and JSON still\nuse ``pm_number``. Excel header extras are not needed in the browser.\n\nReturns:\n    dict: ``asset_label``, the borrow limit, the calibration due-soon\n    window in days, the default number of visible locker slots, and the\n    maximum locker slot, each read from its ``config.settings`` getter.",
+        "description": "Site overlay for the kiosk and dashboard (no auth).\n\nReturns the display noun for the locker join key. Storage and JSON still\nuse ``pm_number``. Excel header extras are not needed in the browser.\n\nReturns:\n    dict: ``asset_label``, the borrow limit, the calibration due-soon\n    window in days, the default number of visible locker slots, the\n    maximum locker slot, the pending device-tag bind TTL in seconds, and\n    the kiosk session idle timeout in seconds, each read from its\n    ``config.settings`` getter.",
         "operationId": "public_config_api_config_get",
         "responses": {
           "200": {
@@ -632,7 +632,7 @@
     "/api/admin/devices/register": {
       "post": {
         "summary": "Register Locker Device",
-        "description": "Create a locker row from Excel catalog (PM + slot) and arm NFC bind.\n\nLooks up the PM in ``device-list.xlsx``, copies catalog fields, assigns the\nchosen slot, then waits for the sticker tap (same window as bind-tag).\n\nArgs:\n    body: PM number and locker slot.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``success``, ``device_id``, ``name``, ``pm_number``, ``locker_slot``.\n\nRaises:\n    HTTPException: 503 if not ready / share down, 403 if not admin,\n        400 if source path unset, 404 if PM unknown, 409 if PM already registered.",
+        "description": "Create a locker row from Excel catalog (PM + slot) and arm NFC bind.\n\nLooks up the PM in ``device-list.xlsx``, copies catalog fields, assigns the\nchosen slot, then waits for the sticker tap (same window as bind-tag).\n\nArgs:\n    body: PM number and locker slot.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``success``, ``device_id``, ``name``, ``pm_number``,\n        ``locker_slot``, ``expires_in``, ``message``.\n\nRaises:\n    HTTPException: 503 if not ready / share down, 403 if not admin,\n        400 if source path unset, 404 if PM unknown, 409 if PM already registered.",
         "operationId": "register_locker_device_api_admin_devices_register_post",
         "requestBody": {
           "content": {
@@ -725,7 +725,7 @@
     "/api/admin/devices/{device_id}/bind-tag": {
       "post": {
         "summary": "Start Device Tag Bind",
-        "description": "Start a 60s window to bind the next NFC insert to this device (admin).\n\nDoes not create a device. The next sticker tap binds ``tag_hmac`` on this\nrow (re-bind replaces). A work card or another device's tag fails the bind.\n\nArgs:\n    device_id: Primary key of the locker device to bind.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str}``.\n\nRaises:\n    HTTPException: 503 if system not ready, 403 if not admin, 404 if\n        the device does not exist.",
+        "description": "Start a 60s window to bind the next NFC insert to this device (admin).\n\nDoes not create a device. The next sticker tap binds ``tag_hmac`` on this\nrow (re-bind replaces). A work card or another device's tag fails the bind.\n\nArgs:\n    device_id: Primary key of the locker device to bind.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"expires_in\": int, \"message\": str}``.\n\nRaises:\n    HTTPException: 503 if system not ready, 403 if not admin, 404 if\n        the device does not exist.",
         "operationId": "start_device_tag_bind_api_admin_devices__device_id__bind_tag_post",
         "parameters": [
           {
