@@ -81,6 +81,13 @@ async function loadSiteConfig() {
     }
     if (cfg && typeof cfg.max_locker_slot === 'number' && cfg.max_locker_slot >= 1) {
       S.maxLockerSlot = cfg.max_locker_slot;
+      // Widen the slot-jump maxlength so ceilings >= 10000 stay typeable
+      // (index.html ships maxlength="4" for the default 3-digit ceiling).
+      const jumpMax = String(Math.max(4, String(S.maxLockerSlot).length));
+      const addJump = document.getElementById('bind-add-slot-jump');
+      const changeJump = document.getElementById('bind-change-slot-jump');
+      if (addJump) addJump.setAttribute('maxlength', jumpMax);
+      if (changeJump) changeJump.setAttribute('maxlength', jumpMax);
     }
   } catch (_) { /* keep built-in label */ }
 }
@@ -2873,6 +2880,7 @@ function renderSlotGrid(containerId, occupied, selected, onPick) {
     maxUsed + 1,
     selected || 0,
     S.customSlotCount || 0,
+    el._renderedCount || 0,
   );
   const count = Math.min(maxCeiling, baseCount);
 

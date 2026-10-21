@@ -1280,6 +1280,8 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `GET` | `/api/dashboard/display` | Public kiosk screen snapshot (no person names; no auth) |
 | `GET` | `/api/dashboard/owners` | Owner dropdown names (users + registrants + in-locker token); public |
 | `POST` | `/api/dashboard/owner` | Change owner of a non-locker PM (Excel only; 409 if in locker); public |
+| `POST` | `/api/dashboard/devices/{device_id}/slot` | Move a locker device to slot 1..MAX_LOCKER_SLOT (shared slots allowed; public) |
+| `POST` | `/api/dashboard/slot` | Move a locker device by PM to slot 1..MAX_LOCKER_SLOT (shared slots allowed; public) |
 | `POST` | `/api/dashboard/bind-tag` | Arm 60s NFC bind for a locker PM (public; tap at the reader) |
 | `POST` | `/api/dashboard/unbind-tag` | Clear sticker HMAC on a locker PM (public) |
 | `POST` | `/api/kiosk/display` | Kiosk heartbeat of the current screen |

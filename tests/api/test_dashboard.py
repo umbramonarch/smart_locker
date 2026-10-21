@@ -6,6 +6,7 @@ Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dashboard.py -v
 """
 import asyncio
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,6 +21,20 @@ from smart_locker.security.hashing import compute_uid_hmac
 
 import smart_locker.api.app_context as ctx_module
 from tests.api.helpers import catalog_workbook
+
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "smart_locker" / "frontend"
+
+
+def _dashboard_js() -> str:
+    """Read the dashboard.js source served to the network dashboard."""
+    return (FRONTEND_DIR / "dashboard.js").read_text(encoding="utf-8")
+
+
+def _js_function(src: str, name: str) -> str:
+    """Slice one top-level ``function name(...) { ... }`` out of JS source."""
+    start = src.index(f"function {name}(")
+    return src[start:src.index("\n}\n", start)]
+
 
 class TestDashboardInventoryAndDisplay:
     """Inventory is Excel; Locker is SQLite; Display is a kiosk snapshot."""
@@ -408,6 +423,26 @@ class TestDashboardSlotEditApi:
             json={"pm_number": "PM-001", "locker_slot": 501},
         )
         assert resp.status_code == 422
+
+    def test_dashboard_js_next_free_respects_max_locker_slot(self):
+        """firstFreeDashboardSlot stops at maxLockerSlot (null when full) and
+        the slot dialog disables Next-free plus hides hints for out-of-range
+        input — the UI never offers maxLockerSlot + 1, which the API 422s."""
+        src = _dashboard_js()
+        first_free = _js_function(src, "firstFreeDashboardSlot")
+        open_dialog = _js_function(src, "openSlotDialog")
+        hint = _js_function(src, "updateSlotDialogHint")
+
+        assert "while (slot <= maxLockerSlot && used.has(slot))" in first_free
+        assert "return slot <= maxLockerSlot ? slot : null;" in first_free
+
+        assert "nextFree.disabled = freeSlot === null" in open_dialog
+        assert "'No free slot'" in open_dialog
+
+        assert (
+            "if (!Number.isInteger(slotNum) || slotNum < 1 "
+            "|| slotNum > maxLockerSlot)" in hint
+        )
 
 
 class TestDashboardTagApi:

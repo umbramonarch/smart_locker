@@ -575,7 +575,7 @@ async function confirmOwnerEdit() {
  * Lowest locker slot (>= 1) not used by any other device row.
  *
  * @param {string} excludePm - PM being moved; its own slot stays available.
- * @returns {number} First free slot number.
+ * @returns {number|null} First free slot number in 1..maxLockerSlot, or null when full.
  */
 function firstFreeDashboardSlot(excludePm) {
   const used = new Set();
@@ -585,8 +585,8 @@ function firstFreeDashboardSlot(excludePm) {
     if (Number.isInteger(slot) && slot >= 1) used.add(slot);
   });
   let slot = 1;
-  while (used.has(slot)) slot += 1;
-  return slot;
+  while (slot <= maxLockerSlot && used.has(slot)) slot += 1;
+  return slot <= maxLockerSlot ? slot : null;
 }
 
 
@@ -598,7 +598,7 @@ function updateSlotDialogHint() {
   const hint = document.getElementById('slot-dialog-hint');
   if (!input || !hint || !slotEditTarget) return;
   const slotNum = Number(input.value.trim());
-  if (!Number.isInteger(slotNum)) {
+  if (!Number.isInteger(slotNum) || slotNum < 1 || slotNum > maxLockerSlot) {
     hint.textContent = '';
     return;
   }
@@ -624,12 +624,16 @@ function openSlotDialog(target) {
   const input = document.getElementById('slot-input');
   const nextFree = document.getElementById('slot-next-free');
   const err = document.getElementById('slot-dialog-error');
+  const freeSlot = firstFreeDashboardSlot(target.pm);
   if (pmEl) pmEl.textContent = target.name ? `${target.pm} — ${target.name}` : target.pm;
   if (input) {
     input.max = String(maxLockerSlot);
-    input.value = String(target.current || firstFreeDashboardSlot(target.pm));
+    input.value = String(target.current || freeSlot || 1);
   }
-  if (nextFree) nextFree.textContent = `Next free (#${firstFreeDashboardSlot(target.pm)})`;
+  if (nextFree) {
+    nextFree.disabled = freeSlot === null;
+    nextFree.textContent = freeSlot === null ? 'No free slot' : `Next free (#${freeSlot})`;
+  }
   if (err) {
     err.textContent = '';
     err.style.display = 'none';
@@ -1228,7 +1232,9 @@ function initEvents() {
     slotNextFree.addEventListener('click', () => {
       const input = document.getElementById('slot-input');
       if (!input || !slotEditTarget) return;
-      input.value = String(firstFreeDashboardSlot(slotEditTarget.pm));
+      const freeSlot = firstFreeDashboardSlot(slotEditTarget.pm);
+      if (freeSlot === null) return;
+      input.value = String(freeSlot);
       updateSlotDialogHint();
     });
   }
