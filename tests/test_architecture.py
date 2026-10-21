@@ -43,6 +43,7 @@ CONFIG_ENV_VARS = (
     "SMART_LOCKER_CALIBRATION_WARN_DAYS",
     "SMART_LOCKER_MIN_SLOTS",
     "SMART_LOCKER_MAX_LOCKER_SLOT",
+    "SMART_LOCKER_PENDING_BIND_TTL",
 )
 
 CONFIG_KEYS = {
@@ -51,6 +52,7 @@ CONFIG_KEYS = {
     "calibration_warn_days",
     "default_visible_slots",
     "max_locker_slot",
+    "pending_bind_ttl_seconds",
 }
 
 
@@ -238,6 +240,7 @@ class TestConfigEndpointContract:
             "calibration_warn_days": 14,
             "default_visible_slots": 12,
             "max_locker_slot": 48,
+            "pending_bind_ttl_seconds": 60,
         }
 
     def test_env_changes_apply_without_restart(self, config_client, monkeypatch):
@@ -250,6 +253,7 @@ class TestConfigEndpointContract:
         monkeypatch.setenv("SMART_LOCKER_CALIBRATION_WARN_DAYS", "30")
         monkeypatch.setenv("SMART_LOCKER_MIN_SLOTS", "20")
         monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "60")
+        monkeypatch.setenv("SMART_LOCKER_PENDING_BIND_TTL", "90")
 
         after = config_client.get("/api/config").json()
 
@@ -259,5 +263,6 @@ class TestConfigEndpointContract:
             "calibration_warn_days": 30,
             "default_visible_slots": 20,
             "max_locker_slot": 60,
+            "pending_bind_ttl_seconds": 90,
         }
         assert after != before

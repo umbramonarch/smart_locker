@@ -10,6 +10,7 @@ import pytest
 
 from smart_locker.api.app_context import PendingTagBind
 from smart_locker.api.schemas import RegisterDeviceRequest, SetSlotRequest
+from smart_locker.database.models import UserRole
 from smart_locker.database.repositories import DeviceRepository
 from smart_locker.services.locker_service import LockerService
 
@@ -19,6 +20,7 @@ CONFIG_KEYS = {
     "calibration_warn_days",
     "default_visible_slots",
     "max_locker_slot",
+    "pending_bind_ttl_seconds",
 }
 
 
@@ -33,6 +35,7 @@ class TestConfigContract:
             "SMART_LOCKER_CALIBRATION_WARN_DAYS",
             "SMART_LOCKER_MIN_SLOTS",
             "SMART_LOCKER_MAX_LOCKER_SLOT",
+            "SMART_LOCKER_PENDING_BIND_TTL",
         ):
             monkeypatch.delenv(name, raising=False)
 
@@ -46,6 +49,7 @@ class TestConfigContract:
         assert body["calibration_warn_days"] == 14
         assert body["default_visible_slots"] == 12
         assert body["max_locker_slot"] == 48
+        assert body["pending_bind_ttl_seconds"] == 60
 
     def test_config_reflects_env_changes_without_restart(self, client, mock_context, monkeypatch):
         """Every key follows its env var on the next request."""
@@ -54,6 +58,7 @@ class TestConfigContract:
         monkeypatch.setenv("SMART_LOCKER_CALIBRATION_WARN_DAYS", "30")
         monkeypatch.setenv("SMART_LOCKER_MIN_SLOTS", "20")
         monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "60")
+        monkeypatch.setenv("SMART_LOCKER_PENDING_BIND_TTL", "90")
 
         body = client.get("/api/config").json()
 
@@ -63,6 +68,7 @@ class TestConfigContract:
             "calibration_warn_days": 30,
             "default_visible_slots": 20,
             "max_locker_slot": 60,
+            "pending_bind_ttl_seconds": 90,
         }
 
 
@@ -145,3 +151,55 @@ class TestDynamicBorrowLimitAndBindTtl:
 
         bind.created_at -= 20
         assert bind.is_expired is True
+
+    def test_setenv_pending_bind_ttl_agrees_across_config_admin_and_dashboard(
+        self, client, mock_context, test_user, test_devices, db_session, monkeypatch
+    ):
+        """GET /api/config, admin register-device, admin bind-tag, and dashboard bind-tag all return the same TTL."""
+        monkeypatch.setenv("SMART_LOCKER_PENDING_BIND_TTL", "75")
+
+        cfg = client.get("/api/config").json()
+        assert cfg["pending_bind_ttl_seconds"] == 75
+
+        test_user.role = UserRole.ADMIN
+        db_session.commit()
+        mock_context.session_mgr.start_session(test_user)
+        mock_context.pending_tag_bind = None
+
+        monkeypatch.setattr(
+            "smart_locker.api.admin_routes.DeviceRegistrationService.register_and_commit",
+            lambda db, pm, slot: test_devices[0],
+        )
+        reg_resp = client.post(
+            "/api/admin/devices/register",
+            json={"pm_number": test_devices[0].pm_number, "locker_slot": 1},
+        )
+        assert reg_resp.status_code == 200
+        reg_body = reg_resp.json()
+        assert reg_body["expires_in"] == 75
+
+        mock_context.pending_tag_bind = None
+        admin_bind_resp = client.post(
+            f"/api/admin/devices/{test_devices[0].id}/bind-tag"
+        )
+        assert admin_bind_resp.status_code == 200
+        admin_bind_body = admin_bind_resp.json()
+        assert admin_bind_body["expires_in"] == 75
+
+        mock_context.session_mgr.end_session()
+        mock_context.pending_tag_bind = None
+        dash_bind_resp = client.post(
+            "/api/dashboard/bind-tag",
+            json={"pm_number": test_devices[0].pm_number},
+        )
+        assert dash_bind_resp.status_code == 200
+        dash_bind_body = dash_bind_resp.json()
+        assert dash_bind_body["expires_in"] == 75
+
+        assert (
+            cfg["pending_bind_ttl_seconds"]
+            == reg_body["expires_in"]
+            == admin_bind_body["expires_in"]
+            == dash_bind_body["expires_in"]
+            == 75
+        )

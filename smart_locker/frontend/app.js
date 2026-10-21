@@ -58,7 +58,7 @@ function applyAssetLabels(label) {
 }
 
 /**
- * Load SMART_LOCKER_ASSET_LABEL from the backend. Demo mode keeps the default.
+ * Load SMART_LOCKER_ASSET_LABEL and pending bind TTL from the backend. Demo mode keeps the defaults.
  * @returns {Promise<void>}
  */
 async function loadSiteConfig() {
@@ -66,8 +66,11 @@ async function loadSiteConfig() {
   try {
     const res = await fetch('/api/config');
     if (!res.ok) return;
-    const data = await res.json();
-    if (data && typeof data.asset_label === 'string') applyAssetLabels(data.asset_label);
+    const cfg = await res.json();
+    if (cfg && typeof cfg.asset_label === 'string') applyAssetLabels(cfg.asset_label);
+    if (cfg && typeof cfg.pending_bind_ttl_seconds === 'number' && cfg.pending_bind_ttl_seconds >= 1) {
+      S.pendingBindTtlSeconds = cfg.pending_bind_ttl_seconds;
+    }
   } catch (_) { /* keep built-in label */ }
 }
 
@@ -95,6 +98,7 @@ const S = {
   cdTimer:    null,
   cdSeconds:  120,      // matches SESSION_TIMEOUT_SECONDS in settings.py
   cdWarnAt:   10,       // show warning when N seconds remain
+  pendingBindTtlSeconds: 60, // matches PENDING_BIND_TTL_SECONDS in settings.py
   lastClickX: null,     // track click origin for circle reveal
   lastClickY: null,
   adminRegistration: false, // true when admin-initiated manual registration is in progress
@@ -2643,9 +2647,10 @@ async function startDeviceTagBind(dev) {
   document.getElementById('bind-confirm-name').textContent =
     `${dev.name} (${dev.pm_number})`;
   showBindStep('bind-step-tap');
+  let data = {};
   try {
     const res = await fetch(`/api/admin/devices/${dev.id}/bind-tag`, { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
+    data = await res.json().catch(() => ({}));
     if (!res.ok) {
       apiCancelRegistration();
       showBindStep('bind-step-error');
@@ -2667,7 +2672,7 @@ async function startDeviceTagBind(dev) {
     }, 2500);
     return;
   }
-  startBindCountdown();
+  startBindCountdown(data.expires_in);
 }
 
 /** Minimum slot buttons shown in the picker (grows with occupied max + 1). */
@@ -2741,11 +2746,14 @@ function renderSlotGrid(containerId, occupied, selected, onPick) {
 }
 
 /**
- * 60s countdown on the tap-sticker step. Shared by Bind and Add from Excel.
+ * Countdown on the tap-sticker step. Shared by Bind and Add from Excel.
+ * @param {number} [ttlSeconds] - Optional TTL in seconds from the arm response.
  */
-function startBindCountdown() {
+function startBindCountdown(ttlSeconds) {
   clearInterval(bindCountdownTimer);
-  let secs = 60;
+  let secs = (typeof ttlSeconds === 'number' && ttlSeconds >= 1)
+    ? Math.floor(ttlSeconds)
+    : (S.pendingBindTtlSeconds || 60);
   const cdEl = document.getElementById('bind-countdown');
   cdEl.textContent = secs + 's';
   bindCountdownTimer = setInterval(() => {
@@ -2913,7 +2921,7 @@ async function submitRegisterDevice() {
     document.getElementById('bind-confirm-name').textContent =
       `${data.name} (${data.pm_number})`;
     showBindStep('bind-step-tap');
-    startBindCountdown();
+    startBindCountdown(data.expires_in);
   } catch (_) {
     err.textContent = 'Could not register.';
   }

@@ -21,6 +21,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 import smart_locker.api.app_context as ctx_module
+from config.settings import pending_bind_ttl_seconds
 from smart_locker.api.app_context import (
     PendingRegistration,
     PendingTagBind,
@@ -285,7 +286,8 @@ def register_locker_device(
         user_session: The active admin session (injected by ``require_session``).
 
     Returns:
-        dict: ``success``, ``device_id``, ``name``, ``pm_number``, ``locker_slot``.
+        dict: ``success``, ``device_id``, ``name``, ``pm_number``,
+            ``locker_slot``, ``expires_in``, ``message``.
 
     Raises:
         HTTPException: 503 if not ready / share down, 403 if not admin,
@@ -331,6 +333,7 @@ def register_locker_device(
         "name": device.name,
         "pm_number": device.pm_number,
         "locker_slot": device.locker_slot,
+        "expires_in": pending_bind_ttl_seconds(),
         "message": "Tap the sticker to bind it.",
     }
 
@@ -394,7 +397,7 @@ def start_device_tag_bind(
         user_session: The active admin session (injected by ``require_session``).
 
     Returns:
-        dict: ``{"success": True, "message": str}``.
+        dict: ``{"success": True, "expires_in": int, "message": str}``.
 
     Raises:
         HTTPException: 503 if system not ready, 403 if not admin, 404 if
@@ -422,7 +425,11 @@ def start_device_tag_bind(
         device.pm_number,
         user_session.user.display_name,
     )
-    return {"success": True, "message": "Tap the sticker to bind it."}
+    return {
+        "success": True,
+        "expires_in": pending_bind_ttl_seconds(),
+        "message": "Tap the sticker to bind it.",
+    }
 
 
 @router.post("/api/admin/devices/{device_id}/unbind-tag")

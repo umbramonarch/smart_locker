@@ -22,9 +22,9 @@ from config.settings import (
     PHOTO_INPUT_PATH,
     PHOTO_SERVE_DIR,
     PUBLIC_URL,
-    SESSION_TIMEOUT_SECONDS,
     SOURCE_EXCEL_PATH,
     SOURCE_SYNC_INTERVAL_MINUTES,
+    session_timeout_seconds,
 )
 from smart_locker.auth.session_manager import SessionManager
 from smart_locker.auth.tap_router import handle_insert
@@ -95,7 +95,7 @@ class SmartLockerApp:
 
     def __init__(self) -> None:
         self._reader = create_reader()
-        self._session_mgr = SessionManager(timeout_seconds=SESSION_TIMEOUT_SECONDS)
+        self._session_mgr = SessionManager(timeout_seconds=session_timeout_seconds())
         self._running = False
 
     def run(self) -> None:

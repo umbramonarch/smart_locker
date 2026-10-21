@@ -3,9 +3,9 @@
 # Description: System routes: dashboard page, public site config, health
 #              probe, and the no-hardware dev/simulation endpoints.
 # Project: smart_locker
-# Notes: API layer. /api/config recomputes every value on each call from the
-#        config.settings getters so env changes apply without a restart. The
-#        dev endpoints are inert (404) unless the fake reader is running.
+# Notes: API layer. /api/config reads every value on each call from the
+#        config.settings getters (os.environ). The dev endpoints are inert
+#        (404) unless the fake reader is running.
 # =============================================================================
 
 import os
@@ -29,6 +29,7 @@ from config.settings import (
     default_visible_slots,
     max_borrows,
     max_locker_slot,
+    pending_bind_ttl_seconds,
 )
 from smart_locker.database.engine import check_database_health
 from smart_locker.nfc.factory import fake_reader_enabled
@@ -63,8 +64,9 @@ def public_config() -> dict[str, Any]:
 
     Returns:
         dict: ``asset_label``, the borrow limit, the calibration due-soon
-        window in days, the default number of visible locker slots, and the
-        maximum locker slot, each read from its ``config.settings`` getter.
+        window in days, the default number of visible locker slots, the
+        maximum locker slot, and the pending device-tag bind TTL in seconds,
+        each read from its ``config.settings`` getter.
     """
     return {
         "asset_label": asset_label(),
@@ -72,6 +74,7 @@ def public_config() -> dict[str, Any]:
         "calibration_warn_days": calibration_warn_days(),
         "default_visible_slots": default_visible_slots(),
         "max_locker_slot": max_locker_slot(),
+        "pending_bind_ttl_seconds": pending_bind_ttl_seconds(),
     }
 
 

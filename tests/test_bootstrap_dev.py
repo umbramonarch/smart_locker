@@ -3,7 +3,9 @@ File: test_bootstrap_dev.py
 Description: Unit and regression tests for scripts/bootstrap_dev.py — ensures
              local bootstrap idempotently generates encryption keys, configures
              .env, creates sample devices, seeds fake NFC cards/tags, refuses
-             when SMART_LOCKER_FAKE_READER is explicitly disabled, and handles
+             when SMART_LOCKER_FAKE_READER is not enabled (explicitly disabled
+             or missing/commented in an existing .env, which is never
+             auto-enabled), guards the production appliance path, and handles
              the --check CLI flag without mutating files or creating a DB.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_bootstrap_dev.py -v
@@ -16,8 +18,10 @@ from pathlib import Path
 
 import pytest
 
+from scripts import bootstrap_dev as bootstrap_dev_module
 from scripts.bootstrap_dev import (
     DEFAULT_SAMPLE_DEVICES,
+    _ensure_fake_reader_in_content,
     _generate_key,
     bootstrap,
     ensure_env,
@@ -97,12 +101,13 @@ class TestBootstrapEnsureEnv:
     def test_ensure_env_populates_empty_keys_in_existing_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """When .env exists with empty keys, populates generated keys and fake reader."""
+        """When .env exists with empty keys, populates generated keys and keeps the fake reader line."""
         monkeypatch.delenv("SMART_LOCKER_FAKE_READER", raising=False)
         existing_content = (
             "SMART_LOCKER_ENC_KEY=\n"
             "SMART_LOCKER_HMAC_KEY=\n"
             "SMART_LOCKER_DB_PATH=custom.db\n"
+            "SMART_LOCKER_FAKE_READER=1\n"
         )
         (tmp_path / ".env").write_text(existing_content, encoding="utf-8")
 
@@ -159,6 +164,96 @@ class TestBootstrapEnsureEnv:
         assert "SMART_LOCKER_FAKE_READER=1" not in content
         assert os.environ.get("SMART_LOCKER_FAKE_READER") == "0"
 
+    def test_ensure_env_existing_env_missing_fake_reader_is_never_enabled(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """An existing .env without a SMART_LOCKER_FAKE_READER line (like
+        deploy/.env.pi.example) is left untouched and never auto-enabled."""
+        monkeypatch.delenv("SMART_LOCKER_FAKE_READER", raising=False)
+        existing_content = (
+            f"SMART_LOCKER_ENC_KEY={_generate_key()}\n"
+            f"SMART_LOCKER_HMAC_KEY={_generate_key()}\n"
+            "SMART_LOCKER_DB_PATH=smart_locker.db\n"
+        )
+        (tmp_path / ".env").write_text(existing_content, encoding="utf-8")
+
+        ensure_env(tmp_path)
+
+        assert (tmp_path / ".env").read_text(encoding="utf-8") == existing_content
+        assert "SMART_LOCKER_FAKE_READER" not in existing_content
+        assert os.environ.get("SMART_LOCKER_FAKE_READER", "") == ""
+
+    def test_ensure_env_existing_env_commented_fake_reader_is_never_enabled(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A commented-out SMART_LOCKER_FAKE_READER line in an existing .env
+        stays commented out (auto-enable only applies to a newly created .env)."""
+        monkeypatch.delenv("SMART_LOCKER_FAKE_READER", raising=False)
+        existing_content = (
+            f"SMART_LOCKER_ENC_KEY={_generate_key()}\n"
+            f"SMART_LOCKER_HMAC_KEY={_generate_key()}\n"
+            "# SMART_LOCKER_FAKE_READER=1\n"
+        )
+        (tmp_path / ".env").write_text(existing_content, encoding="utf-8")
+
+        ensure_env(tmp_path)
+
+        assert (tmp_path / ".env").read_text(encoding="utf-8") == existing_content
+        assert os.environ.get("SMART_LOCKER_FAKE_READER", "") == ""
+
+
+class TestEnsureFakeReaderInContent:
+    """Contract tests for _ensure_fake_reader_in_content allow_auto_enable modes."""
+
+    @pytest.mark.parametrize(
+        ("line", "expected_val"),
+        [
+            ("SMART_LOCKER_FAKE_READER=1\n", "1"),
+            ("SMART_LOCKER_FAKE_READER=0\n", "0"),
+            ("SMART_LOCKER_FAKE_READER= true \n", "true"),
+        ],
+    )
+    def test_active_value_is_always_preserved(self, line: str, expected_val: str):
+        """An actively set non-empty value (including 0) is never modified."""
+        content, val, modified = _ensure_fake_reader_in_content(line, allow_auto_enable=False)
+        assert (content, val, modified) == (line, expected_val, False)
+
+        content, val, modified = _ensure_fake_reader_in_content(line, allow_auto_enable=True)
+        assert (content, val, modified) == (line, expected_val, False)
+
+    @pytest.mark.parametrize("allow", [True, False])
+    def test_missing_line_depends_on_allow_auto_enable(self, allow: bool):
+        """A missing key is set to 1 only when auto-enable is allowed."""
+        original = "SMART_LOCKER_ENC_KEY=abc\n"
+        content, val, modified = _ensure_fake_reader_in_content(original, allow_auto_enable=allow)
+        if allow:
+            assert content == original + "SMART_LOCKER_FAKE_READER=1\n"
+            assert (val, modified) == ("1", True)
+        else:
+            assert (content, val, modified) == (original, "", False)
+
+    @pytest.mark.parametrize("allow", [True, False])
+    def test_commented_line_depends_on_allow_auto_enable(self, allow: bool):
+        """A commented-out key is uncommented only when auto-enable is allowed."""
+        original = "# SMART_LOCKER_FAKE_READER=1\n"
+        content, val, modified = _ensure_fake_reader_in_content(original, allow_auto_enable=allow)
+        if allow:
+            assert content == "SMART_LOCKER_FAKE_READER=1\n"
+            assert (val, modified) == ("1", True)
+        else:
+            assert (content, val, modified) == (original, "", False)
+
+    @pytest.mark.parametrize("allow", [True, False])
+    def test_empty_value_depends_on_allow_auto_enable(self, allow: bool):
+        """An active-but-empty key is populated only when auto-enable is allowed."""
+        original = "SMART_LOCKER_FAKE_READER=\n"
+        content, val, modified = _ensure_fake_reader_in_content(original, allow_auto_enable=allow)
+        if allow:
+            assert content == "SMART_LOCKER_FAKE_READER=1\n"
+            assert (val, modified) == ("1", True)
+        else:
+            assert (content, val, modified) == (original, "", False)
+
 
 class TestBootstrapIdempotency:
     """Tests for sample device creation, idempotency, and production guard."""
@@ -205,6 +300,75 @@ class TestBootstrapIdempotency:
         assert not db_file.exists()
         assert main([], repo_root=tmp_path) == 1
         assert not db_file.exists()
+
+    def test_existing_env_without_fake_reader_refuses_and_does_not_enable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ):
+        """An existing .env without SMART_LOCKER_FAKE_READER (like
+        deploy/.env.pi.example) is never auto-enabled: main() returns 1, .env
+        is left untouched, no database/Fake Admin card is seeded, and stderr
+        tells the user to set SMART_LOCKER_FAKE_READER=1."""
+        reset_engine()
+        db_file = tmp_path / "smart_locker.db"
+        monkeypatch.setenv("SMART_LOCKER_DB_PATH", str(db_file))
+        monkeypatch.delenv("SMART_LOCKER_FAKE_READER", raising=False)
+        existing_content = (
+            f"SMART_LOCKER_ENC_KEY={_generate_key()}\n"
+            f"SMART_LOCKER_HMAC_KEY={_generate_key()}\n"
+            f"SMART_LOCKER_DB_PATH={db_file}\n"
+        )
+        (tmp_path / ".env").write_text(existing_content, encoding="utf-8")
+
+        exit_code = main([], repo_root=tmp_path)
+        captured = capsys.readouterr()
+
+        assert exit_code == 1
+        # .env on disk is not modified — the fake reader is NOT enabled.
+        assert (tmp_path / ".env").read_text(encoding="utf-8") == existing_content
+        assert "SMART_LOCKER_FAKE_READER=1" not in existing_content
+        # The refusal happens before init_db: no DB file exists, so no Fake
+        # Admin user (public preset UID) or sample device was seeded.
+        assert not db_file.exists()
+        assert not (tmp_path / "smart_locker.db-wal").exists()
+        assert not (tmp_path / "smart_locker.db-shm").exists()
+        # stderr instructs the user how to enable the fake reader.
+        assert "SMART_LOCKER_FAKE_READER=1" in captured.err
+        assert ".env" in captured.err
+        # The process env mirrors .env (unset), so fake_reader_enabled() is falsy.
+        assert os.environ.get("SMART_LOCKER_FAKE_READER", "") == ""
+
+    def test_main_refuses_appliance_db_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ):
+        """main() exits 1 without touching .env or the database when the
+        resolved DB path is under the production appliance home /home/locker/."""
+
+        class _ApplianceDbPath:
+            """Stub standing in for a resolved Pi appliance SQLite path."""
+
+            def resolve(self) -> "_ApplianceDbPath":
+                return self
+
+            def as_posix(self) -> str:
+                return "/home/locker/smart_locker/smart_locker.db"
+
+        monkeypatch.setattr(
+            bootstrap_dev_module,
+            "_resolve_db_path",
+            lambda root: _ApplianceDbPath(),
+        )
+
+        exit_code = main([], repo_root=tmp_path)
+        captured = capsys.readouterr()
+
+        assert exit_code == 1
+        assert (
+            "ERROR: Refusing to run bootstrap_dev against production "
+            "appliance path /home/locker/." in captured.err
+        )
+        # The guard fires before ensure_env/bootstrap: nothing is created.
+        assert not (tmp_path / ".env").exists()
+        assert not (tmp_path / "smart_locker.db").exists()
 
 
 class TestBootstrapCheck:

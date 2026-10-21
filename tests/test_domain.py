@@ -133,6 +133,11 @@ def test_settings_constants_exist() -> None:
             "session_timeout_seconds",
             "SESSION_TIMEOUT_SECONDS",
         ),
+        (
+            "SMART_LOCKER_PENDING_BIND_TTL",
+            "pending_bind_ttl_seconds",
+            "PENDING_BIND_TTL_SECONDS",
+        ),
     ],
 )
 def test_settings_non_positive_override_clamps_to_one(
@@ -157,9 +162,11 @@ def test_settings_session_and_borrow_defaults_preserved_on_reload(
 ) -> None:
     monkeypatch.delenv("SMART_LOCKER_MAX_BORROWS", raising=False)
     monkeypatch.delenv("SMART_LOCKER_SESSION_TIMEOUT", raising=False)
+    monkeypatch.delenv("SMART_LOCKER_PENDING_BIND_TTL", raising=False)
     try:
         importlib.reload(settings)
         assert settings.MAX_BORROWS == 5
         assert settings.SESSION_TIMEOUT_SECONDS == 120
+        assert settings.PENDING_BIND_TTL_SECONDS == 60
     finally:
         importlib.reload(settings)

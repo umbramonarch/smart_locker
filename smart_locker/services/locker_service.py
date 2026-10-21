@@ -18,22 +18,13 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-from config.settings import MAX_BORROWS, max_borrows
+from config.settings import max_borrows
 from smart_locker.auth.session_manager import UserSession
 from smart_locker.database.models import Device, DeviceStatus, User, UserRole
 from smart_locker.database.repositories import DeviceRepository, TransactionRepository, UserRepository
 from smart_locker.services.calibration import borrow_block_reason
 
 logger = logging.getLogger(__name__)
-
-_INITIAL_LOCKER_MAX_BORROWS: int = MAX_BORROWS
-
-
-def _effective_max_borrows() -> int:
-    """Resolve the active borrow limit, honoring direct module monkeypatches."""
-    if MAX_BORROWS != _INITIAL_LOCKER_MAX_BORROWS:
-        return max(1, int(MAX_BORROWS))
-    return max_borrows()
 
 # The dashboard can deactivate a user while the NFC bridge is processing a
 # borrow.  Keep that check-and-write sequence atomic within this single-worker
@@ -156,7 +147,7 @@ class LockerService:
             )
             return LoanOutcome(False, block)
 
-        limit = _effective_max_borrows()
+        limit = max_borrows()
         borrowed_count = DeviceRepository.count_borrowed_by_user(db_session, user.id)
         if borrowed_count >= limit:
             logger.warning(
@@ -333,7 +324,7 @@ class LockerService:
             )
             return LoanOutcome(False, block)
 
-        limit = _effective_max_borrows()
+        limit = max_borrows()
         new_borrowed_count = DeviceRepository.count_borrowed_by_user(
             db_session, user.id
         )

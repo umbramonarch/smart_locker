@@ -6,6 +6,10 @@ Description: Local development bootstrap script. Generates encryption keys,
              NFC cards and tags idempotently.
 Project: smart_locker/scripts
 Notes: Usage: python -m scripts.bootstrap_dev [--check]
+       The fake reader is only auto-enabled when a new .env is created from
+       .env.example; an existing .env is never modified to enable it, and
+       bootstrap refuses to run when it is not enabled or when the DB path
+       is under the production appliance home (/home/locker/).
 """
 
 import argparse
@@ -84,14 +88,30 @@ def _ensure_key_in_content(content: str, key_name: str) -> tuple[str, str, bool]
     return content, generated, True
 
 
-def _ensure_fake_reader_in_content(content: str) -> tuple[str, str, bool]:
+def _ensure_fake_reader_in_content(
+    content: str,
+    *,
+    allow_auto_enable: bool = True,
+) -> tuple[str, str, bool]:
     """Ensure ``SMART_LOCKER_FAKE_READER`` is configured in ``.env`` content.
 
-    If ``SMART_LOCKER_FAKE_READER`` is already explicitly set (including ``0``),
-    leaves that line untouched. If missing or commented out, sets it to ``1``.
+    If ``SMART_LOCKER_FAKE_READER`` is already actively set to a non-empty
+    value (including an explicit ``0``), the line is left untouched.
+
+    When ``allow_auto_enable`` is True (a brand-new ``.env`` created from
+    ``.env.example``), a missing, empty, or commented-out line is populated
+    with ``SMART_LOCKER_FAKE_READER=1``.
+
+    When ``allow_auto_enable`` is False (an ``.env`` that already existed on
+    disk), the content is never modified: a missing, empty, or commented-out
+    key yields ``("", False)`` so callers must refuse instead of silently
+    enabling the simulated reader (production ``.env`` files such as
+    ``deploy/.env.pi.example`` rely on the key being unset).
 
     Args:
         content: Raw text of the ``.env`` file.
+        allow_auto_enable: Whether the fake reader may be auto-enabled
+            (only safe for a freshly created dev ``.env``).
 
     Returns:
         Tuple of ``(updated_content, fake_reader_value, was_modified)``.
@@ -105,6 +125,8 @@ def _ensure_fake_reader_in_content(content: str) -> tuple[str, str, bool]:
         val = active_match.group(1).strip()
         if val:
             return content, val, False
+        if not allow_auto_enable:
+            return content, "", False
         content = re.sub(
             r"^SMART_LOCKER_FAKE_READER[ \t]*=.*$",
             "SMART_LOCKER_FAKE_READER=1",
@@ -112,6 +134,9 @@ def _ensure_fake_reader_in_content(content: str) -> tuple[str, str, bool]:
             flags=re.MULTILINE,
         )
         return content, "1", True
+
+    if not allow_auto_enable:
+        return content, "", False
 
     if re.search(r"^#[ \t]*SMART_LOCKER_FAKE_READER[ \t]*=.*$", content, flags=re.MULTILINE):
         content = re.sub(
@@ -167,13 +192,16 @@ def ensure_env(repo_root: Path) -> None:
 
     If .env does not exist, copies the template from .env.example, generates
     two random 32-byte base64 keys for SMART_LOCKER_ENC_KEY and
-    SMART_LOCKER_HMAC_KEY, ensures SMART_LOCKER_FAKE_READER=1 is enabled,
+    SMART_LOCKER_HMAC_KEY, enables SMART_LOCKER_FAKE_READER=1 (dev only),
     and writes .env.
 
     If .env already exists, checks if SMART_LOCKER_ENC_KEY or
-    SMART_LOCKER_HMAC_KEY is empty or missing, populates generated keys if so,
-    and appends SMART_LOCKER_FAKE_READER=1 only if missing or commented out
-    (leaving explicit values such as SMART_LOCKER_FAKE_READER=0 untouched).
+    SMART_LOCKER_HMAC_KEY is empty or missing and populates generated keys
+    if so. It never enables SMART_LOCKER_FAKE_READER by itself: an explicit
+    value (including 0) is preserved, and a missing, empty, or commented-out
+    key is left untouched, so bootstrap refuses rather than switching a
+    production .env (which relies on the key being unset) to the simulated
+    reader.
 
     Args:
         repo_root: Path to the repository root directory.
@@ -193,7 +221,12 @@ def ensure_env(repo_root: Path) -> None:
 
     content, enc_key, mod_enc = _ensure_key_in_content(content, "SMART_LOCKER_ENC_KEY")
     content, hmac_key, mod_hmac = _ensure_key_in_content(content, "SMART_LOCKER_HMAC_KEY")
-    content, fake_val, mod_fake = _ensure_fake_reader_in_content(content)
+    content, fake_val, mod_fake = _ensure_fake_reader_in_content(content, allow_auto_enable=created)
+    if not created and not fake_val:
+        print(
+            "NOTE: SMART_LOCKER_FAKE_READER is not set in the existing .env; "
+            "leaving it untouched (bootstrap_dev will refuse to seed)."
+        )
 
     if created or mod_enc or mod_hmac or mod_fake:
         env_path.write_text(content, encoding="utf-8")
@@ -205,6 +238,9 @@ def ensure_env(repo_root: Path) -> None:
 
     os.environ["SMART_LOCKER_ENC_KEY"] = enc_key
     os.environ["SMART_LOCKER_HMAC_KEY"] = hmac_key
+    # Mirror the .env state into the process environment ("" when an existing
+    # .env lacks the key) so fake_reader_enabled() cannot observe a stale
+    # truthy value from the caller's shell instead of the .env contents.
     os.environ["SMART_LOCKER_FAKE_READER"] = fake_val
 
     from dotenv import load_dotenv
@@ -268,7 +304,8 @@ def bootstrap(repo_root: Path) -> int:
         0 on success.
 
     Raises:
-        RuntimeError: When SMART_LOCKER_FAKE_READER is explicitly disabled.
+        RuntimeError: When SMART_LOCKER_FAKE_READER is not enabled (explicitly
+            disabled, or unset/empty/commented out in an existing .env).
     """
     print("Bootstrapping Smart Locker local development environment...")
     ensure_env(repo_root)
@@ -277,8 +314,13 @@ def bootstrap(repo_root: Path) -> int:
 
     if not fake_reader_enabled():
         raise RuntimeError(
-            "Refusing to run bootstrap_dev with SMART_LOCKER_FAKE_READER "
-            "disabled (0). bootstrap_dev is for local development only."
+            "Refusing to run bootstrap_dev: SMART_LOCKER_FAKE_READER is not "
+            "enabled. bootstrap_dev seeds the simulated reader's preset cards "
+            "(including the Fake Admin card, whose UIDs are public in this "
+            "repo) and sample devices, so it never enables the fake reader in "
+            "an existing .env. For local development, add the line "
+            "'SMART_LOCKER_FAKE_READER=1' to your .env file and rerun. Never "
+            "enable the fake reader on the production appliance."
         )
 
     from config.logging_config import setup_logging
@@ -338,7 +380,11 @@ def _check_env_status(repo_root: Path) -> tuple[bool, bytes | None]:
     ):
         print("[OK] SMART_LOCKER_FAKE_READER is enabled.")
     else:
-        print("[INFO] SMART_LOCKER_FAKE_READER not enabled (will default to 1 for dev).")
+        print(
+            "[INFO] SMART_LOCKER_FAKE_READER is not enabled. bootstrap_dev "
+            "only enables it when creating a new .env; for local development "
+            "add SMART_LOCKER_FAKE_READER=1 to .env yourself."
+        )
 
     return env_ready, hmac_bytes
 
@@ -478,6 +524,17 @@ def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
 
     if args.check:
         return run_check(root)
+
+    # Production appliance guard: never mutate .env or the database when the
+    # resolved DB path lives under the Pi appliance home (deploy/.env.pi.example
+    # points SMART_LOCKER_DB_PATH at /home/locker/smart_locker/).
+    db_path = _resolve_db_path(root)
+    if db_path.resolve().as_posix().startswith("/home/locker/"):
+        print(
+            "ERROR: Refusing to run bootstrap_dev against production appliance path /home/locker/.",
+            file=sys.stderr,
+        )
+        return 1
 
     try:
         return bootstrap(root)
