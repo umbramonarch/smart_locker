@@ -118,8 +118,8 @@ def test_inactive_user_card_fails_auth(e2e):
 
 
 def test_session_timeout_broadcasts_session_timeout(e2e, monkeypatch):
-    # Read by AppContext at construction, so patch before booting.
-    monkeypatch.setattr("smart_locker.api.app_context.SESSION_TIMEOUT_SECONDS", 1)
+    # Read via config.settings.session_timeout_seconds(), so setenv before booting.
+    monkeypatch.setenv("SMART_LOCKER_SESSION_TIMEOUT", "1")
     h = e2e()
     add_user(h, TIMEOUT_UID, display_name="Timeout User")
 

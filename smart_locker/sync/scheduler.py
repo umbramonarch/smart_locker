@@ -21,20 +21,26 @@ Notes: Interval defaults to 5 minutes, configurable via
 import logging
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from watchdog.events import FileSystemEventHandler
+from sqlalchemy.engine import Engine
 from watchdog.observers import Observer
+from watchdog.observers.api import BaseObserver
 
 from smart_locker.sync import sync_status
 from smart_locker.sync.fs_utils import is_network_path
+
+if TYPE_CHECKING:
+    from smart_locker.sync.source_import import ImportResult
 
 logger = logging.getLogger(__name__)
 
 # Module-level singletons — set by start_scheduler(), cleared by stop_scheduler()
 _scheduler: BackgroundScheduler | None = None
-_observer: Observer | None = None
+_observer: BaseObserver | None = None
 _import_lock = threading.Lock()
 
 # Debounce window in seconds — Excel save operations can produce multiple
@@ -63,10 +69,10 @@ class ImportInProgress(Exception):
 
 
 def run_source_import_exclusive(
-    engine,
+    engine: Engine,
     source_path: str | Path,
     trigger: str = "interval",
-):
+) -> "ImportResult | None":
     """Run import+write-back, or raise if another import holds the mutex.
 
     Args:
@@ -89,7 +95,7 @@ def run_source_import_exclusive(
         _import_lock.release()
 
 
-def _interval_import(engine, source_path: str | Path, trigger: str = "interval") -> None:
+def _interval_import(engine: Engine, source_path: str | Path, trigger: str = "interval") -> None:
     """Interval job entry: skip if import/sync already holds the mutex."""
     try:
         run_source_import_exclusive(engine, source_path, trigger=trigger)
@@ -100,7 +106,9 @@ def _interval_import(engine, source_path: str | Path, trigger: str = "interval")
     _try_dashboard_launcher()
 
 
-def _run_source_import(engine, source_path: str | Path, trigger: str = "interval"):
+def _run_source_import(
+    engine: Engine, source_path: str | Path, trigger: str = "interval"
+) -> "ImportResult | None":
     """Execute the source Excel import, then Location write-back.
 
     Validates that the source file exists, then delegates to
@@ -163,7 +171,7 @@ class _SourceFileHandler(FileSystemEventHandler):
         _lock: Thread lock protecting the debounce timer.
     """
 
-    def __init__(self, engine, source_path: Path) -> None:
+    def __init__(self, engine: Engine, source_path: Path) -> None:
         """Initialize the file change handler.
 
         Args:
@@ -179,7 +187,7 @@ class _SourceFileHandler(FileSystemEventHandler):
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()
 
-    def on_modified(self, event) -> None:
+    def on_modified(self, event: Any) -> None:
         """Handle file modification events for the source Excel.
 
         Called by watchdog whenever a file in the watched directory is
@@ -202,7 +210,7 @@ class _SourceFileHandler(FileSystemEventHandler):
 
         self._schedule_debounced_import()
 
-    def on_created(self, event) -> None:
+    def on_created(self, event: Any) -> None:
         """Handle file creation events for the source Excel.
 
         Covers the case where Excel saves by writing a temp file then
@@ -262,7 +270,7 @@ class _SourceFileHandler(FileSystemEventHandler):
 
 
 def start_scheduler(
-    engine,
+    engine: Engine,
     source_path: str | Path,
     interval_minutes: int = 5,
 ) -> None:

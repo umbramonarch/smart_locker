@@ -1,0 +1,15 @@
+[run]
+source = smart_locker
+branch = True
+# Hardware-only PC/SC USB modules (pyscard daemon threads) and the live
+# Uvicorn process entrypoint cannot be exercised by the hardware-free CI suite.
+omit =
+    smart_locker/app.py
+    smart_locker/nfc/reader.py
+    smart_locker/nfc/card_observer.py
+    smart_locker/nfc/reader_observer.py
+
+[report]
+fail_under = 80
+show_missing = True
+skip_empty = True

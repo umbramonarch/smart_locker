@@ -9,6 +9,7 @@ Notes: The frontend is served from smart_locker/frontend/ as static files with
 """
 
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -26,7 +27,7 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Manage application lifecycle — start NFC reader on startup, stop on shutdown.
 
     Creates the shared ``AppContext`` singleton, starts the NFC bridge loop,

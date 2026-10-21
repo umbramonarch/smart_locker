@@ -2,23 +2,73 @@
 File: user_service.py
 Description: User management service with public and admin views. Handles user
              enrollment (encrypting card UID, computing HMAC), public user info
-             retrieval, and admin-only decrypted card UID access.
+             retrieval, admin-only decrypted card UID access, and the dashboard
+             admin operations (list, rename, role change, deactivate).
 Project: smart_locker/services
 Notes: The encryption and HMAC keys are injected at construction time. Only
        admin-role users can access decrypted card UIDs via get_admin_user_info().
+       Admin operations are static, raise UserServiceError subclasses, and own
+       their commit/rollback; the API layer only maps them to HTTP statuses.
 """
 
 import logging
+import threading
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
 from smart_locker.database.models import User, UserRole
-from smart_locker.database.repositories import DeviceRepository, UserRepository
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    RegistrantRepository,
+    UserRepository,
+)
 from smart_locker.security.encryption import encrypt, decrypt
 from smart_locker.security.hashing import compute_uid_hmac
+from smart_locker.services.locker_service import USER_STATE_LOCK
 
 logger = logging.getLogger(__name__)
+
+MAX_DISPLAY_NAME_LENGTH = 100
+
+# One-process invariant: last-active-admin checks in the role/remove paths
+# must not interleave — concurrent thread-pool requests could both pass the
+# "another active admin exists" check and leave zero admins.
+_admin_user_lock = threading.RLock()
+
+
+class UserServiceError(Exception):
+    """Base class for refusals raised by the admin user operations."""
+
+
+class InvalidDisplayName(UserServiceError):
+    """Display name is empty or longer than 100 characters after trimming."""
+
+
+class UserNotFound(UserServiceError):
+    """No user exists with the requested ID."""
+
+
+class DuplicateDisplayName(UserServiceError):
+    """Another user already holds this display name (case-insensitive)."""
+
+
+class LastActiveAdmin(UserServiceError):
+    """The change would leave the locker without an active admin."""
+
+
+class ActiveLoanExists(UserServiceError):
+    """The user still holds a borrowed device."""
+
+
+def _commit_or_rollback(session: Session) -> None:
+    """Flush and commit, rolling back before re-raising on failure."""
+    session.flush()
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
 
 
 @dataclass
@@ -168,3 +218,203 @@ class UserService:
             role=user.role.value,
             card_uid=decrypted_uid,
         )
+
+    @staticmethod
+    def list_users_for_admin(session: Session) -> list[User]:
+        """Return all users (active and inactive) ordered by display name.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            List of User rows for the dashboard users table.
+        """
+        return UserRepository.list_all(session)
+
+    @staticmethod
+    def find_first_active_admin(session: Session) -> User | None:
+        """Return the first active admin, used to open the kiosk admin panel.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            The active admin with the lowest ID, or None.
+        """
+        return UserRepository.find_first_active_admin(session)
+
+    @staticmethod
+    def get_available_registrants(session: Session) -> list[str]:
+        """Return registrant names that have no active user yet.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Registrant display names, in repository order, excluding any name
+            already held by an active user (case-insensitive).
+        """
+        registered_lower = UserRepository.get_active_display_names(session)
+        return [
+            r.display_name
+            for r in RegistrantRepository.get_all(session)
+            if r.display_name.lower() not in registered_lower
+        ]
+
+    @staticmethod
+    def validate_display_name(display_name: str) -> str:
+        """Trim a display name and enforce the 1..100 character rule.
+
+        Args:
+            display_name: Raw name from the request.
+
+        Returns:
+            The trimmed name.
+
+        Raises:
+            InvalidDisplayName: Name is empty or longer than 100 characters.
+        """
+        name = display_name.strip()
+        if not name or len(name) > MAX_DISPLAY_NAME_LENGTH:
+            raise InvalidDisplayName("Display name must be 1–100 characters.")
+        return name
+
+    @staticmethod
+    def validate_new_user_display_name(session: Session, display_name: str) -> str:
+        """Validate the name for a new enrollment against all existing users.
+
+        Args:
+            session: Active database session.
+            display_name: Raw name from the request.
+
+        Returns:
+            The trimmed name.
+
+        Raises:
+            InvalidDisplayName: Name is empty or longer than 100 characters.
+            DuplicateDisplayName: Any user, active or not, already has it.
+        """
+        name = UserService.validate_display_name(display_name)
+        if UserRepository.display_name_exists(session, name):
+            raise DuplicateDisplayName(f"The name '{name}' is already used.")
+        return name
+
+    @staticmethod
+    def rename_user(session: Session, user_id: int, display_name: str) -> str:
+        """Rename one user and schedule Location write-back after commit.
+
+        SQLite commits first so a workbook outage cannot fail the rename; a
+        borrowed unit's Location cell picks up the new name on the scheduled
+        write.
+
+        Args:
+            session: Active database session.
+            user_id: Primary key of the user.
+            display_name: New display name (trimmed; 1..100 chars).
+
+        Returns:
+            The trimmed name that was stored.
+
+        Raises:
+            InvalidDisplayName: Name is empty or longer than 100 characters.
+            UserNotFound: No user has this ID.
+            DuplicateDisplayName: Another user holds the name (any case).
+        """
+        name = UserService.validate_display_name(display_name)
+
+        user = UserRepository.find_by_id(session, user_id)
+        if user is None:
+            raise UserNotFound("User not found.")
+
+        if UserRepository.find_other_by_display_name(session, name, user_id) is not None:
+            raise DuplicateDisplayName(
+                f"The name '{name}' is already used by another user."
+            )
+
+        user.display_name = name
+        _commit_or_rollback(session)
+
+        from smart_locker.sync.location_writeback import schedule_write_location
+
+        schedule_write_location()
+        return name
+
+    @staticmethod
+    def set_user_role(session: Session, user_id: int, role: UserRole) -> bool:
+        """Change a user's role, refusing to demote the last active admin.
+
+        The check and commit run under ``_admin_user_lock`` so a concurrent
+        role/remove request cannot interleave with the last-admin check.
+
+        Args:
+            session: Active database session.
+            user_id: Primary key of the user.
+            role: New role.
+
+        Returns:
+            True if the role changed, False if the user already had it.
+
+        Raises:
+            UserNotFound: No user has this ID.
+            LastActiveAdmin: The user is the only active admin.
+        """
+        with _admin_user_lock:
+            user = UserRepository.find_by_id(session, user_id)
+            if user is None:
+                raise UserNotFound("User not found.")
+
+            if user.role == role:
+                return False
+
+            if (
+                user.role == UserRole.ADMIN
+                and role == UserRole.USER
+                and user.is_active
+                and not UserRepository.has_other_active_admin(session, user_id)
+            ):
+                raise LastActiveAdmin("Cannot demote the last active admin.")
+
+            user.role = role
+            _commit_or_rollback(session)
+            return True
+
+    @staticmethod
+    def deactivate_user(session: Session, user_id: int) -> bool:
+        """Soft-remove a user (``is_active=False``), keeping every SQL row.
+
+        The check and commit run under ``_admin_user_lock`` and
+        ``USER_STATE_LOCK`` so the no-outstanding-loan guard stays atomic with
+        a kiosk borrow.
+
+        Args:
+            session: Active database session.
+            user_id: Primary key of the user.
+
+        Returns:
+            True if the user was deactivated, False if already inactive.
+
+        Raises:
+            UserNotFound: No user has this ID.
+            LastActiveAdmin: The user is the only active admin.
+            ActiveLoanExists: The user still holds a borrowed device.
+        """
+        with _admin_user_lock, USER_STATE_LOCK:
+            user = UserRepository.find_by_id(session, user_id)
+            if user is None:
+                raise UserNotFound("User not found.")
+
+            if not user.is_active:
+                return False
+
+            if (
+                user.role == UserRole.ADMIN
+                and not UserRepository.has_other_active_admin(session, user_id)
+            ):
+                raise LastActiveAdmin("Cannot remove the last active admin.")
+
+            if DeviceRepository.count_borrowed_by_user(session, user_id) > 0:
+                raise ActiveLoanExists("Return borrowed devices first.")
+
+            user.is_active = False
+            _commit_or_rollback(session)
+            return True

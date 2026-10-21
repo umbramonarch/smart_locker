@@ -32,19 +32,26 @@ Work branches (cut from `main`): `feature/`, `fix/`, `refactor/`, `docs/`, `chor
   `main` has moved. Merge hotfix into `main` **and** into the living `release/x.y` if both
   exist.
 
-Pytest is the merge gate for `main`. Run it on the work branch before opening the MR. CI (`.git/workflows/ci.yml`) runs `python -m pytest tests/ -v` on Python 3.11 and 3.13.
+Pytest is the merge gate for `main`. Run it on the work branch before opening the MR. CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy`, and `python -m pytest tests/ -v` on Python 3.11 and 3.13.
 
 ## Project Structure
 
 ```
 smart_locker/
+├── .devcontainer/               # VS Code Devcontainer configuration
 ├── config/
-│   ├── settings.py              # Central config (DB path, reader name, timeouts, Excel/photo paths)
+│   ├── settings.py              # Central config & dynamic env getters (DB path, reader, timeouts, borrow/slot limits, Excel/photo paths)
 │   └── logging_config.py        # Rotating file + console logging
 ├── smart_locker/
 │   ├── app.py                   # Entry point: FastAPI + uvicorn web server + background NFC listener
 │   ├── api/
-│   │   ├── routes.py            # REST endpoints + SSE stream (session, devices, registration, admin, dashboard)
+│   │   ├── routes.py            # Aggregator router + backward-compatible re-exports
+│   │   ├── schemas.py           # Pydantic request/response models (dynamic slot bounds)
+│   │   ├── deps.py              # Shared FastAPI dependencies (get_db, require_session, SSE helpers)
+│   │   ├── kiosk_routes.py      # Touch kiosk endpoints (session, devices, borrow/return, SSE)
+│   │   ├── admin_routes.py      # Kiosk 5-tap admin endpoints (sync, register, tag bind, system control)
+│   │   ├── dashboard_routes.py  # Network dashboard endpoints (inventory, locker, owner edit, users, transactions)
+│   │   ├── system_routes.py     # System endpoints (/dashboard, /api/config, /api/health, /api/dev/*)
 │   │   ├── server.py            # FastAPI app factory + static file serving
 │   │   └── app_context.py       # Shared app state (session manager, SSE queue, pending registration)
 │   ├── frontend/
@@ -65,6 +72,9 @@ smart_locker/
 │   │   ├── authenticator.py     # Card UID → user lookup via HMAC
 │   │   ├── session_manager.py   # Single-user session lifecycle + inactivity timeout
 │   │   └── tap_router.py        # Classify UID (work card / device tag / unknown); auto-intent
+│   ├── domain/
+│   │   ├── identifiers.py       # Pure PM identifier normalization and matching keys
+│   │   └── dates.py             # Pure date and calibration due-date parsing
 │   ├── security/
 │   │   ├── encryption.py        # AES-256-GCM encrypt/decrypt
 │   │   ├── hashing.py           # HMAC-SHA256 for card UID fingerprinting
@@ -74,9 +84,12 @@ smart_locker/
 │   │   ├── engine.py            # SQLAlchemy engine + session factory
 │   │   └── repositories.py      # CRUD: User / Registrant / Device / Transaction repositories
 │   ├── services/
-│   │   ├── locker_service.py    # Borrow/return rules (per-user limit, admin overrides)
+│   │   ├── locker_service.py    # Borrow/return/transfer rules (per-user limit, admin overrides)
+│   │   ├── device_registration.py # Catalog device registration into locker slots + write-back scheduling
+│   │   ├── calibration.py       # Calibration status calculation and borrow-gate checks
 │   │   ├── owner_edit.py        # Dashboard Inventory owner change (Excel; not locker PMs)
-│   │   └── user_service.py      # User enrollment, public/admin views
+│   │   ├── user_service.py      # User enrollment, role/rename/deactivation, public/admin views
+│   │   └── appliance.py         # Appliance update, service stop, and shutdown orchestration
 │   └── sync/
 │       ├── excel_sync.py        # On-demand in-memory Excel download (Devices / Transactions / Users)
 │       ├── source_import.py     # Catalog refresh for locker PMs (no insert, English headers)
@@ -94,6 +107,7 @@ smart_locker/
 │   ├── system-packages/         # Offline .deb packages (pyscard — no aarch64 PyPI wheel)
 │   └── .env.pi.example          # Pi environment template (share paths pre-filled)
 ├── scripts/
+│   ├── bootstrap_dev.py         # Single-command local dev bootstrap (keys, .env, DB, sample devices & cards)
 │   ├── generate_key.py          # Generate AES-256 + HMAC-SHA256 keys for .env
 │   ├── init_db.py               # Create database tables
 │   ├── migrate_db.py            # Add columns/tables to an existing DB (run after schema changes)
@@ -102,12 +116,15 @@ smart_locker/
 │   ├── import_devices.py        # Catalog refresh from Excel (English headers / aliases)
 │   ├── update_device.py         # Update device fields / match photos by PM number
 │   ├── sync_source.py           # Manually trigger source Excel import
+│   ├── export_openapi.py        # Export FastAPI OpenAPI schema to docs/openapi.json
 │   └── copy_update.py           # Fill locker-updates/ and copy onto a USB stick
 ├── tests/                       # hardware-free pytest suite
 ├── docs/adr/                    # architecture decision records
 ├── docs/planning/               # historical plans (keep nfc-device-tags.md)
-├── .git/                     # Issue/MR templates + pytest CI
-├── requirements.txt
+├── docs/openapi.json            # generated OpenAPI 3.1 specification
+├── .github/                     # Issue/PR templates, Dependabot, CODEOWNERS + pytest/ruff/mypy CI
+├── requirements.txt             # pinned runtime + test dependencies
+├── requirements-dev.txt         # pinned linting, type-checking, coverage, pre-commit tools
 ├── .env.example
 ├── CHANGELOG.md
 ├── LICENSE
@@ -134,7 +151,7 @@ smart_locker/
 | Photo import | ✅ Done | By PM number (`update_device`) or by model (photo watcher) |
 | Web dashboard | ✅ Done | `/dashboard` — all endpoints public; 5-tap clock opens the overlay |
 | Frontend UI | ✅ Done | 6-screen kiosk UI + overlays |
-| Unit tests | ✅ Done | ~371 tests, hardware-free |
+| Unit tests | ✅ Done | 465 tests, hardware-free (unit, repository/service, API, fake-reader E2E, and AST architecture suite) |
 | NFC device tags | ✅ Done | Same ACR1252U; `devices.tag_hmac`; auto borrow/return after login |
 | Calibration alerts | 🔲 Future | Calibration dates stored; notification system not yet built |
 | Kiosk deployment | ✅ Done | Raspberry Pi appliance: systemd service, CIFS mount, Chromium kiosk, offline install (`deploy/`) |
@@ -146,7 +163,23 @@ smart_locker/
 service, the CIFS mount, and the Chromium kiosk. Full walkthrough in **GUIDE.md**;
 artifact reference in **`deploy/README.md`**.
 
-**Development (any OS):**
+**Development (single-command setup):**
+
+```bash
+# 1. Create a virtualenv and install dependencies
+python -m venv venv && source venv/bin/activate   # Windows: .\venv\Scripts\Activate
+pip install -r requirements.txt -r requirements-dev.txt
+
+# 2. Bootstrap everything in one command (.env, keys, DB, sample devices & fake NFC cards)
+python -m scripts.bootstrap_dev
+
+# 3. Run the system (web UI on http://localhost:8000)
+python -m smart_locker.app
+```
+
+Alternatively, open the repository in VS Code and choose **Reopen in Container** (`.devcontainer/`) for an automated, containerized dev environment with all dependencies and bootstrap pre-configured.
+
+**Manual Development Setup (any OS):**
 
 ```bash
 # 1. Create a virtualenv and install dependencies
@@ -289,10 +322,14 @@ Cheap NFC stickers on locker devices use the same ACR1252U as work cards (no USB
 ## Running Tests
 
 ```bash
+ruff check .
+mypy --config-file mypy.ini smart_locker config scripts
 python -m pytest tests/ -v
 ```
 
 All tests run without NFC hardware (in-memory SQLite, no reader needed).
+
+`tests/test_architecture.py` is an AST-based architecture suite. It enforces layer import boundaries across `smart_locker/`, verifies there are zero raw SQLAlchemy `select(...)` queries in API route modules, and verifies the dynamic `GET /api/config` contract.
 
 ## Work method
 

@@ -12,9 +12,9 @@ Notes: The engine and session factory are module-level singletons. Use
 
 import logging
 from contextlib import contextmanager
-from typing import Generator
+from typing import Any, Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import Engine, create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -24,16 +24,16 @@ from smart_locker.database.models import Base
 logger = logging.getLogger(__name__)
 
 # Module-level singletons — lazily created by get_engine() / get_session_factory()
-_engine = None
-_session_factory = None
+_engine: Engine | None = None
+_session_factory: sessionmaker[Session] | None = None
 
 
-def get_engine(url: str | None = None):
+def get_engine(url: str | None = None) -> Engine:
     """Create or return the singleton engine."""
     global _engine
     if _engine is None:
         db_url = url or DATABASE_URL
-        engine_kwargs: dict = {"echo": False}
+        engine_kwargs: dict[str, Any] = {"echo": False}
         if db_url.startswith("sqlite"):
             # NFC dispatch and Location write-back run on worker threads.
             engine_kwargs["connect_args"] = {"check_same_thread": False}
@@ -85,6 +85,23 @@ def get_session(url: str | None = None) -> Generator[Session, None, None]:
         raise
     finally:
         session.close()
+
+
+def check_database_health() -> bool:
+    """Probe database connectivity with a trivial query.
+
+    Reuses ``get_session()`` (create, rollback on error, close) and never
+    raises, so health endpoints can call it unguarded.
+
+    Returns:
+        True if ``SELECT 1`` succeeded, False on any failure.
+    """
+    try:
+        with get_session() as db:
+            db.execute(select(1))
+    except Exception:
+        return False
+    return True
 
 
 def init_db(url: str | None = None) -> None:

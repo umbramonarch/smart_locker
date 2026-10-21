@@ -14,6 +14,11 @@ Notes: The fake path is OFF by default and must never be enabled in
 
 import logging
 import os
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from smart_locker.nfc.fake_reader import FakeNFCReader
+    from smart_locker.nfc.reader import NFCReader
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +37,7 @@ def fake_reader_enabled() -> bool:
     return os.getenv(_FAKE_READER_ENV_VAR, "").strip().lower() in _TRUTHY
 
 
-def create_reader(reader_filter: str | None = None):
+def create_reader(reader_filter: str | None = None) -> "NFCReader | FakeNFCReader":
     """Create the active NFC reader implementation.
 
     Returns a ``FakeNFCReader`` when ``SMART_LOCKER_FAKE_READER`` is set

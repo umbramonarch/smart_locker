@@ -12,7 +12,7 @@ Notes: Requires a running PC/SC service — the 'Smart Card' service on Windows 
 import logging
 import queue
 import sys
-from typing import Union
+from typing import Any, Union
 
 from smartcard.CardMonitoring import CardMonitor
 from smartcard.Exceptions import ListReadersException
@@ -160,7 +160,7 @@ class NFCReader:
         return self._running
 
     @staticmethod
-    def read_mifare_block(connection, block: int, key: list[int] | None = None) -> bytes:
+    def read_mifare_block(connection: Any, block: int, key: list[int] | None = None) -> bytes:
         """Read a MIFARE Classic block (for future card data reading).
 
         Args:

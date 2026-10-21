@@ -14,10 +14,21 @@ import asyncio
 import logging
 import threading
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy.orm import Session
 
 from smart_locker.auth.session_manager import SessionManager
-from config.settings import SESSION_TIMEOUT_SECONDS
+from config.settings import pending_bind_ttl_seconds
+
+if TYPE_CHECKING:
+    from smart_locker.auth.tap_router import TapResult
+
+# Callable returning a context-managed SQLAlchemy session (``engine.get_session``).
+SessionOpener = Callable[[], AbstractContextManager[Session]]
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +68,7 @@ class PendingTagBind:
 
     Created when an admin picks a locker device in Register Device, or when
     the dashboard arms a bind. Valid for
-    ``REGISTRATION_TIMEOUT_SECONDS`` (60s). The next insert binds that row
+    ``pending_bind_ttl_seconds()`` (default 60s). The next insert binds that row
     instead of borrowing. ``from_dashboard`` marks a dashboard-armed window so
     public ``POST /api/register/cancel`` cannot clear it.
     """
@@ -69,10 +80,10 @@ class PendingTagBind:
     @property
     def is_expired(self) -> bool:
         """Whether the bind window has elapsed without a sticker tap."""
-        return (time.monotonic() - self.created_at) > REGISTRATION_TIMEOUT_SECONDS
+        return (time.monotonic() - self.created_at) > pending_bind_ttl_seconds()
 
 
-def assign_pending_tag_bind(ctx, bind: PendingTagBind | None) -> None:
+def assign_pending_tag_bind(ctx: Any, bind: PendingTagBind | None) -> None:
     """Set ``pending_tag_bind`` under the HTTP/NFC shared lock.
 
     Args:
@@ -83,7 +94,7 @@ def assign_pending_tag_bind(ctx, bind: PendingTagBind | None) -> None:
         ctx.pending_tag_bind = bind
 
 
-def assign_pending_registration(ctx, pending: PendingRegistration | None) -> None:
+def assign_pending_registration(ctx: Any, pending: PendingRegistration | None) -> None:
     """Set ``pending_registration`` under the HTTP/NFC shared lock.
 
     Args:
@@ -103,7 +114,7 @@ class AppContext:
     typed events into the async SSE queue consumed by the browser.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, session_timeout: int | None = None) -> None:
         # Defer NFC/crypto imports so the module can be imported without pyscard.
         # create_reader() picks the real NFCReader, or the simulated reader when
         # SMART_LOCKER_FAKE_READER is set (no-hardware simulation harness).
@@ -113,18 +124,18 @@ class AppContext:
 
         self.reader = create_reader()
         self.authenticator = Authenticator(hmac_key=key_manager.hmac_key)
-        self.session_mgr = SessionManager(timeout_seconds=SESSION_TIMEOUT_SECONDS)
-        self.sse_queue: asyncio.Queue = asyncio.Queue()
-        self._sse_subscribers: list[asyncio.Queue] = []
+        self.session_mgr = SessionManager(timeout_seconds=session_timeout)
+        self.sse_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._sse_subscribers: list[asyncio.Queue[dict[str, Any]]] = []
         self._sse_lock = threading.Lock()
-        self._bridge_task: asyncio.Task | None = None
+        self._bridge_task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._nfc_available = False
         self.pending_registration: PendingRegistration | None = None
         # Public-safe status for the latest dashboard-armed registration:
         # {enrollment_id, state: pending|success|failed|cancelled, message,
         # user_id?}. Never holds a raw UID or HMAC.
-        self.dashboard_enrollment_status: dict | None = None
+        self.dashboard_enrollment_status: dict[str, Any] | None = None
         self.pending_tag_bind: PendingTagBind | None = None
         # True only while the admin / Register Device overlay is on screen.
         self.admin_overlay_open: bool = False
@@ -175,18 +186,18 @@ class AppContext:
         if self._nfc_available:
             self.reader.stop()
 
-    def subscribe_sse(self) -> asyncio.Queue:
+    def subscribe_sse(self) -> asyncio.Queue[dict[str, Any]]:
         """Register a new SSE subscriber queue (one per EventSource client).
 
         Returns:
             Queue that will receive a copy of every kiosk SSE payload.
         """
-        queue: asyncio.Queue = asyncio.Queue()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         with self._sse_lock:
             self._sse_subscribers.append(queue)
         return queue
 
-    def unsubscribe_sse(self, queue: asyncio.Queue) -> None:
+    def unsubscribe_sse(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         """Drop a subscriber queue when the EventSource client disconnects.
 
         Args:
@@ -198,7 +209,7 @@ class AppContext:
             except ValueError:
                 pass
 
-    def _sse_targets(self) -> list[asyncio.Queue]:
+    def _sse_targets(self) -> list[asyncio.Queue[dict[str, Any]]]:
         """Queues that should receive the next event.
 
         HTTP EventSource clients each have a subscriber queue. Tests and the
@@ -210,7 +221,7 @@ class AppContext:
             return extras
         return [self.sse_queue]
 
-    def broadcast_sse(self, payload: dict) -> None:
+    def broadcast_sse(self, payload: dict[str, Any]) -> None:
         """Copy ``payload`` onto every SSE queue. Safe from the threadpool.
 
         Args:
@@ -289,7 +300,7 @@ class AppContext:
                     self.broadcast_sse({"event": "reader_connected"})
 
     async def _dispatch_insert(
-        self, uid: str, get_session, reader_name: str = ""
+        self, uid: str, get_session: SessionOpener, reader_name: str = ""
     ) -> None:
         """Route one insert through pending intercepts, then the tap router.
 
@@ -350,7 +361,7 @@ class AppContext:
         session_mgr = self.session_mgr
         hmac_key = key_manager.hmac_key
 
-        def _run_insert():
+        def _run_insert() -> "TapResult":
             with get_session() as db_session:
                 return handle_insert(
                     db_session,
@@ -371,7 +382,7 @@ class AppContext:
         if sse is not None:
             self.broadcast_sse(sse)
 
-    async def _handle_registration_tap(self, uid: str, get_session) -> None:
+    async def _handle_registration_tap(self, uid: str, get_session: SessionOpener) -> None:
         """Enroll a new user when a card is tapped during pending registration.
 
         Validates that the registration has not expired and the card is not
@@ -451,12 +462,13 @@ class AppContext:
             # Broadcast and dashboard status land only after the session
             # context manager has committed — a failed commit never marks
             # success.
-            if fail_reason is not None:
+            if fail_reason is not None or user is None:
+                reason = fail_reason or "Registration failed. Please try again."
                 self.broadcast_sse({
                     "event": "registration_failed",
-                    "reason": fail_reason,
+                    "reason": reason,
                 })
-                self._set_enrollment_status(pending, "failed", fail_reason)
+                self._set_enrollment_status(pending, "failed", reason)
             else:
                 logger.info(
                     "Self-registered user: %s (id=%d)",
@@ -509,7 +521,7 @@ class AppContext:
                 or current.get("state") != "pending"
             ):
                 return
-            status = {
+            status: dict[str, Any] = {
                 "enrollment_id": pending.enrollment_id,
                 "state": state,
                 "message": message,
@@ -519,7 +531,7 @@ class AppContext:
             self.dashboard_enrollment_status = status
 
 
-    def _uid_is_work_card(self, uid: str, get_session) -> bool:
+    def _uid_is_work_card(self, uid: str, get_session: SessionOpener) -> bool:
         """Whether this UID is an enrolled work card (not a device sticker).
 
         Used so an armed bind window does not steal login. Lookup failures
@@ -545,7 +557,7 @@ class AppContext:
             logger.exception("Work-card lookup failed during tag-bind intercept.")
             return False
 
-    def _uid_is_borrowed_device_tag(self, uid: str, get_session) -> bool:
+    def _uid_is_borrowed_device_tag(self, uid: str, get_session: SessionOpener) -> bool:
         """Whether this UID is a sticker on a currently borrowed locker device.
 
         Unattended return of a borrowed sticker must win over an armed bind
@@ -583,7 +595,7 @@ class AppContext:
         self.session_mgr.end_session()
         self.admin_overlay_open = False
 
-    async def _handle_tag_bind_tap(self, uid: str, get_session) -> None:
+    async def _handle_tag_bind_tap(self, uid: str, get_session: SessionOpener) -> None:
         """Bind the next insert to the device chosen in Register Device.
 
         Fails if the UID is a work card or already another device's tag.

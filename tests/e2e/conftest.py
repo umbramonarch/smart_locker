@@ -10,7 +10,7 @@ Notes: All tests share one in-memory StaticPool SQLite engine wired into
        smart_locker.database.engine so HTTP handlers, services, and the bridge
        thread see the same rows. Call the `e2e` factory AFTER any monkeypatching
        that must be in place before AppContext construction (e.g.
-       app_context.SESSION_TIMEOUT_SECONDS).
+       SMART_LOCKER_SESSION_TIMEOUT).
 """
 
 import asyncio
@@ -98,7 +98,7 @@ def e2e(monkeypatch):
     """Factory fixture: call ``e2e()`` to boot the real app for one test.
 
     Booting inside the call lets the test monkeypatch settings/env first
-    (e.g. ``app_context.SESSION_TIMEOUT_SECONDS``) before the lifespan
+    (e.g. ``SMART_LOCKER_SESSION_TIMEOUT``) before the lifespan
     constructs AppContext. The fixture owns teardown.
     """
     eng_mod.reset_engine()

@@ -14,6 +14,7 @@ Notes: Usage: python -m scripts.update_device --list | --auto |
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -59,7 +60,7 @@ def list_devices() -> None:
         print(f"\n{len(devices)} device(s) total.")
 
 
-def update_device(pm_number: str, updates: dict) -> None:
+def update_device(pm_number: str, updates: dict[str, Any]) -> None:
     """Update a single device's fields by PM number.
 
     Looks up the device, applies each field update (skipping non-updatable
@@ -124,7 +125,7 @@ def batch_update(batch_file: str) -> None:
         return
 
     lines = file_path.read_text(encoding="utf-8").strip().splitlines()
-    updates_by_pm: dict[str, dict] = {}
+    updates_by_pm: dict[str, dict[str, Any]] = {}
 
     for line_num, line in enumerate(lines, start=1):
         line = line.strip()

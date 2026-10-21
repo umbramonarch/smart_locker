@@ -194,11 +194,11 @@ def main() -> None:
         return
 
     # --- Reader path: read the UID from a physical card tap ---------------
-    uid = _read_uid_from_reader()
-    if uid is None:
+    tapped_uid = _read_uid_from_reader()
+    if tapped_uid is None:
         return
-    print(f"Card detected (UID: {_mask_uid(uid)})")
-    _enroll(uid, args.name, args.role)
+    print(f"Card detected (UID: {_mask_uid(tapped_uid)})")
+    _enroll(tapped_uid, args.name, args.role)
 
 
 if __name__ == "__main__":

@@ -18,9 +18,12 @@ import logging
 import shutil
 import threading
 from pathlib import Path
+from typing import Any
 
+from sqlalchemy.engine import Engine
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
+from watchdog.observers.api import BaseObserver
 
 from smart_locker.sync.fs_utils import is_network_path
 
@@ -34,7 +37,7 @@ _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _DEBOUNCE_SECONDS = 2.0
 
 # Module-level singleton — set by start_photo_watcher(), cleared by stop()
-_observer: Observer | None = None
+_observer: BaseObserver | None = None
 
 
 def _is_image(path: Path) -> bool:
@@ -49,7 +52,7 @@ def _is_image(path: Path) -> bool:
     return path.suffix.lower() in _IMAGE_EXTENSIONS
 
 
-def process_photo(photo_path: Path, serve_dir: Path, engine) -> int:
+def process_photo(photo_path: Path, serve_dir: Path, engine: Engine) -> int:
     """Copy a photo to the serve directory and update matching devices.
 
     Extracts the model name from the filename stem, copies the image to
@@ -113,7 +116,7 @@ def process_photo(photo_path: Path, serve_dir: Path, engine) -> int:
     return updated
 
 
-def scan_existing_photos(input_dir: Path, serve_dir: Path, engine) -> int:
+def scan_existing_photos(input_dir: Path, serve_dir: Path, engine: Engine) -> int:
     """Process all existing photos in the input folder on startup.
 
     Iterates over every image file in ``input_dir`` and runs
@@ -153,7 +156,7 @@ class _PhotoHandler(FileSystemEventHandler):
         _lock: Thread lock protecting the timers dict.
     """
 
-    def __init__(self, engine, serve_dir: Path) -> None:
+    def __init__(self, engine: Engine, serve_dir: Path) -> None:
         """Initialize the photo handler.
 
         Args:
@@ -166,7 +169,7 @@ class _PhotoHandler(FileSystemEventHandler):
         self._timers: dict[str, threading.Timer] = {}
         self._lock = threading.Lock()
 
-    def on_created(self, event) -> None:
+    def on_created(self, event: Any) -> None:
         """Handle file creation events for new photos.
 
         Args:
@@ -177,7 +180,7 @@ class _PhotoHandler(FileSystemEventHandler):
         """
         self._handle(event)
 
-    def on_modified(self, event) -> None:
+    def on_modified(self, event: Any) -> None:
         """Handle file modification events for updated photos.
 
         Args:
@@ -188,7 +191,7 @@ class _PhotoHandler(FileSystemEventHandler):
         """
         self._handle(event)
 
-    def _handle(self, event) -> None:
+    def _handle(self, event: Any) -> None:
         """Filter to image files and schedule a debounced import.
 
         Args:
@@ -245,7 +248,7 @@ class _PhotoHandler(FileSystemEventHandler):
         process_photo(photo_path, self._serve_dir, self._engine)
 
 
-def start_photo_watcher(engine, input_dir: str | Path, serve_dir: str | Path) -> None:
+def start_photo_watcher(engine: Engine, input_dir: str | Path, serve_dir: str | Path) -> None:
     """Start the watchdog observer on the photo input folder.
 
     Performs an initial scan of existing photos, then begins monitoring

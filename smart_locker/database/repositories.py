@@ -12,9 +12,10 @@ Notes: All write operations call session.flush() to assign IDs immediately
 
 import logging
 from datetime import date, datetime, timezone
+from typing import Any
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from smart_locker.database.models import (
     Device,
@@ -23,7 +24,9 @@ from smart_locker.database.models import (
     TransactionLog,
     TransactionType,
     User,
+    UserRole,
 )
+from smart_locker.domain.identifiers import pm_match_key
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +119,93 @@ class UserRepository:
         """
         stmt = select(User).order_by(User.display_name)
         return list(session.execute(stmt).scalars().all())
+
+    @staticmethod
+    def get_active_display_names(session: Session) -> set[str]:
+        """Return the lowercased display names of all active users.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Set of ``display_name.lower()`` for users with ``is_active``.
+        """
+        stmt = select(User.display_name).where(User.is_active.is_(True))
+        return {name.lower() for name in session.execute(stmt).scalars()}
+
+    @staticmethod
+    def find_first_active_admin(session: Session) -> User | None:
+        """Return the active admin with the lowest ID.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            The first active ``UserRole.ADMIN`` user, or None if none exists.
+        """
+        stmt = (
+            select(User)
+            .where(User.role == UserRole.ADMIN, User.is_active.is_(True))
+            .order_by(User.id)
+            .limit(1)
+        )
+        return session.execute(stmt).scalars().first()
+
+    @staticmethod
+    def find_other_by_display_name(
+        session: Session, display_name: str, exclude_user_id: int
+    ) -> User | None:
+        """Case-insensitive lookup of a different user with the same name.
+
+        Active and inactive users both count.
+
+        Args:
+            session: Active database session.
+            display_name: Name to look for (compared case-insensitively).
+            exclude_user_id: ID of the user that must be ignored.
+
+        Returns:
+            A matching user other than ``exclude_user_id``, or None.
+        """
+        stmt = select(User).where(
+            func.lower(User.display_name) == display_name.lower(),
+            User.id != exclude_user_id,
+        )
+        return session.execute(stmt).scalars().first()
+
+    @staticmethod
+    def display_name_exists(session: Session, display_name: str) -> bool:
+        """Check whether any user (active or not) already has this name.
+
+        Args:
+            session: Active database session.
+            display_name: Name to look for (compared case-insensitively).
+
+        Returns:
+            True if a user with that display name exists.
+        """
+        stmt = select(User).where(
+            func.lower(User.display_name) == display_name.lower()
+        )
+        return session.execute(stmt).scalars().first() is not None
+
+    @staticmethod
+    def has_other_active_admin(session: Session, exclude_user_id: int) -> bool:
+        """Check whether an active admin other than the given user exists.
+
+        Args:
+            session: Active database session.
+            exclude_user_id: ID of the admin being demoted or removed.
+
+        Returns:
+            True if at least one other active admin remains.
+        """
+        stmt = select(User).where(
+            User.role == UserRole.ADMIN,
+            User.is_active,
+            User.id != exclude_user_id,
+        )
+        return session.execute(stmt).scalars().first() is not None
 
 
 class DeviceRepository:
@@ -294,8 +384,6 @@ class DeviceRepository:
         ).scalar_one_or_none()
         if found is not None:
             return found
-        from smart_locker.sync.source_import import pm_match_key
-
         key = pm_match_key(want)
         return session.execute(
             select(Device).where(func.lower(Device.pm_number) == key)
@@ -382,7 +470,7 @@ class DeviceRepository:
         session.flush()
 
     @staticmethod
-    def update_metadata(session: Session, device: Device, **kwargs) -> bool:
+    def update_metadata(session: Session, device: Device, **kwargs: Any) -> bool:
         """Update source-managed metadata fields on a device.
 
         Only updates fields that differ from the current value. Restricted
@@ -470,6 +558,39 @@ class DeviceRepository:
         """
         stmt = select(Device).order_by(Device.name)
         return list(session.execute(stmt).scalars().all())
+
+    @staticmethod
+    def list_for_dashboard(session: Session) -> list[Device]:
+        """Return every locker device for the dashboard, in cabinet order.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Devices ordered by locker slot then name.
+        """
+        stmt = select(Device).order_by(Device.locker_slot, Device.name)
+        return list(session.execute(stmt).scalars().all())
+
+    @staticmethod
+    def get_all_registered_pms(session: Session) -> set[str]:
+        """Return the normalised PM numbers of all registered devices.
+
+        Values are stripped and casefolded to match ``find_by_pm``'s
+        case-insensitive fallback.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Set of ``pm_number.strip().casefold()``; empty PMs are skipped.
+        """
+        stmt = select(Device.pm_number)
+        return {
+            pm_number.strip().casefold()
+            for pm_number in session.execute(stmt).scalars()
+            if pm_number
+        }
 
 
 class TransactionRepository:
@@ -563,6 +684,36 @@ class TransactionRepository:
             select(TransactionLog)
             .where(TransactionLog.user_id == user_id)
             .order_by(TransactionLog.timestamp.desc())
+        )
+        return list(session.execute(stmt).scalars().all())
+
+    @staticmethod
+    def get_recent_with_relations(
+        session: Session, limit: int = 500
+    ) -> list[TransactionLog]:
+        """Return the newest transactions with related rows eagerly loaded.
+
+        Uses ``selectinload(TransactionLog.user)``,
+        ``selectinload(TransactionLog.device)`` and
+        ``selectinload(TransactionLog.performed_by)`` so callers can read the
+        relationships without per-row lazy loads.
+
+        Args:
+            session: Active database session.
+            limit: Maximum number of rows to return.
+
+        Returns:
+            TransactionLog entries ordered by timestamp descending.
+        """
+        stmt = (
+            select(TransactionLog)
+            .options(
+                selectinload(TransactionLog.user),
+                selectinload(TransactionLog.device),
+                selectinload(TransactionLog.performed_by),
+            )
+            .order_by(TransactionLog.timestamp.desc())
+            .limit(limit)
         )
         return list(session.execute(stmt).scalars().all())
 

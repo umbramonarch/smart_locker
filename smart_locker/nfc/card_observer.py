@@ -16,6 +16,7 @@ import queue
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from smartcard.CardMonitoring import CardObserver
 from smartcard.Exceptions import CardConnectionException
@@ -48,7 +49,7 @@ class CardEvent:
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-class LockerCardObserver(CardObserver):
+class LockerCardObserver(CardObserver):  # type: ignore[misc]  # pyscard ships no stubs
     """Observes card insert/remove events from pyscard's CardMonitor.
 
     On insert: connects to card, reads UID, posts CardEvent to queue.
@@ -59,7 +60,7 @@ class LockerCardObserver(CardObserver):
 
     def __init__(
         self,
-        event_queue: queue.Queue[CardEvent],
+        event_queue: queue.Queue[Any],
         reader_filter: str = "ACR1252",
     ) -> None:
         super().__init__()
@@ -67,7 +68,7 @@ class LockerCardObserver(CardObserver):
         self._reader_filter = reader_filter
         self._last_uid: str | None = None
 
-    def update(self, observable, actions) -> None:
+    def update(self, observable: Any, actions: tuple[Any, Any]) -> None:
         """Handle card insert/remove notifications from pyscard's CardMonitor.
 
         Args:
@@ -120,7 +121,7 @@ class LockerCardObserver(CardObserver):
             self._last_uid = None
 
     @staticmethod
-    def _read_uid(card) -> str | None:
+    def _read_uid(card: Any) -> str | None:
         """Connect to card and read UID via APDU with retry logic.
 
         Attempts to read the UID multiple times with small delays to allow

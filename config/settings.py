@@ -64,14 +64,77 @@ def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
 
 # --- Session ---
 # Idle timeout in seconds — session is silently ended after this period of inactivity
-SESSION_TIMEOUT_SECONDS = _env_int("SMART_LOCKER_SESSION_TIMEOUT", 120)
+SESSION_TIMEOUT_SECONDS = _env_int("SMART_LOCKER_SESSION_TIMEOUT", 120, minimum=1)
+
+# Seconds an armed device-tag bind stays valid before it expires
+PENDING_BIND_TTL_SECONDS = _env_int("SMART_LOCKER_PENDING_BIND_TTL", 60, minimum=1)
 
 # --- Borrow limit ---
 # Maximum number of devices a single user may borrow concurrently
-MAX_BORROWS = _env_int("SMART_LOCKER_MAX_BORROWS", 5)
+MAX_BORROWS = _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
+
+# --- Locker slots ---
+# Slots always shown on the kiosk cabinet grid, even when empty.
+DEFAULT_VISIBLE_SLOTS = _env_int("SMART_LOCKER_MIN_SLOTS", 12, minimum=1)
 
 # Cabinet slot picker and Register Device / change-slot API upper bound.
-MAX_LOCKER_SLOT = 48
+MAX_LOCKER_SLOT = _env_int("SMART_LOCKER_MAX_LOCKER_SLOT", 48, minimum=1)
+
+# --- Calibration / labels ---
+# Days before the calibration date that the due-soon badge appears.
+CALIBRATION_WARN_DAYS = _env_int("SMART_LOCKER_CALIBRATION_WARN_DAYS", 14, minimum=0)
+
+# Kiosk/dashboard noun for the locker join key.
+ASSET_LABEL = (os.getenv("SMART_LOCKER_ASSET_LABEL") or "PM number").strip() or "PM number"
+
+
+# Getters re-read the environment on each call so tests can setenv without a
+# module reload. The constants above are import-time snapshots.
+
+
+def max_borrows() -> int:
+    """Maximum concurrent borrows per user.
+
+    Returns:
+        ``SMART_LOCKER_MAX_BORROWS`` clamped at 1, or 5.
+    """
+    return _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
+
+
+def default_visible_slots() -> int:
+    """Slots always shown on the kiosk cabinet grid.
+
+    Returns:
+        ``SMART_LOCKER_MIN_SLOTS`` clamped at 1, or 12.
+    """
+    return _env_int("SMART_LOCKER_MIN_SLOTS", 12, minimum=1)
+
+
+def max_locker_slot() -> int:
+    """Highest slot number Register Device / change-slot accepts.
+
+    Returns:
+        ``SMART_LOCKER_MAX_LOCKER_SLOT`` clamped at 1, or 48.
+    """
+    return _env_int("SMART_LOCKER_MAX_LOCKER_SLOT", 48, minimum=1)
+
+
+def session_timeout_seconds() -> int:
+    """Idle seconds before a kiosk session ends.
+
+    Returns:
+        ``SMART_LOCKER_SESSION_TIMEOUT`` clamped at 1, or 120.
+    """
+    return _env_int("SMART_LOCKER_SESSION_TIMEOUT", 120, minimum=1)
+
+
+def pending_bind_ttl_seconds() -> int:
+    """Seconds an armed device-tag bind stays valid.
+
+    Returns:
+        ``SMART_LOCKER_PENDING_BIND_TTL`` clamped at 1, or 60.
+    """
+    return _env_int("SMART_LOCKER_PENDING_BIND_TTL", 60, minimum=1)
 
 # --- Web server ---
 API_HOST = os.getenv("SMART_LOCKER_API_HOST", "0.0.0.0")

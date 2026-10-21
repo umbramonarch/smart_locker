@@ -12,7 +12,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from config.settings import SESSION_TIMEOUT_SECONDS
+from config.settings import session_timeout_seconds
 from smart_locker.database.models import User
 
 logger = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ class UserSession:
     user: User
     started_at: float = field(default_factory=time.monotonic)
     last_activity: float = field(default_factory=time.monotonic)
-    timeout_seconds: int = SESSION_TIMEOUT_SECONDS
+    timeout_seconds: int = field(default_factory=session_timeout_seconds)
 
     @property
     def is_expired(self) -> bool:
@@ -62,8 +62,14 @@ class SessionManager:
     """
 
     def __init__(self, timeout_seconds: int | None = None) -> None:
-        self._timeout = timeout_seconds if timeout_seconds is not None else SESSION_TIMEOUT_SECONDS
+        self._timeout_override: int | None = timeout_seconds
         self._current: UserSession | None = None
+
+    @property
+    def _timeout(self) -> int:
+        if self._timeout_override is not None:
+            return self._timeout_override
+        return session_timeout_seconds()
 
     @property
     def current_session(self) -> UserSession | None:

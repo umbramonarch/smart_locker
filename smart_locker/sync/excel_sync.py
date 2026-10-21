@@ -13,12 +13,14 @@ import io
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from openpyxl.worksheet.worksheet import Worksheet
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from smart_locker.database.models import Device, TransactionLog, User
 
-def _build_workbook(engine) -> Workbook:
+def _build_workbook(engine: Engine) -> Workbook:
     """Query the database and build a styled three-sheet Excel workbook.
 
     Creates sheets for Devices (inventory with status and borrower),
@@ -138,7 +140,7 @@ def _build_workbook(engine) -> Workbook:
     return wb
 
 
-def _auto_width(ws) -> None:
+def _auto_width(ws: Worksheet) -> None:
     """Auto-size every column in a worksheet based on cell content length.
 
     Iterates all columns, measures the longest string value, and sets
@@ -161,7 +163,7 @@ def _auto_width(ws) -> None:
         ws.column_dimensions[col_letter].width = min(max_len + 3, 40)
 
 
-def export_to_excel_bytes(engine) -> bytes:
+def export_to_excel_bytes(engine: Engine) -> bytes:
     """Export current data as an in-memory Excel file (raw bytes).
 
     Builds the three-sheet workbook and serialises it to a ``BytesIO``

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
-from config.settings import MAX_BORROWS
+from config.settings import max_borrows
 from smart_locker.auth.session_manager import UserSession
 from smart_locker.database.models import Device, DeviceStatus, User, UserRole
 from smart_locker.database.repositories import DeviceRepository, TransactionRepository, UserRepository
@@ -147,16 +147,17 @@ class LockerService:
             )
             return LoanOutcome(False, block)
 
+        limit = max_borrows()
         borrowed_count = DeviceRepository.count_borrowed_by_user(db_session, user.id)
-        if borrowed_count >= MAX_BORROWS:
+        if borrowed_count >= limit:
             logger.warning(
                 "Borrow failed: %s has reached the borrow limit (%d/%d).",
                 user.display_name,
                 borrowed_count,
-                MAX_BORROWS,
+                limit,
             )
             return LoanOutcome(
-                False, f"borrow limit reached ({borrowed_count}/{MAX_BORROWS})"
+                False, f"borrow limit reached ({borrowed_count}/{limit})"
             )
 
         DeviceRepository.borrow(db_session, device, user.id)
@@ -220,6 +221,13 @@ class LockerService:
 
             # Admin returning on behalf of the original borrower
             original_borrower_id = device.current_borrower_id
+            if original_borrower_id is None:
+                logger.warning(
+                    "Return failed: device %d (%s) has no borrower.",
+                    device_id,
+                    device.name,
+                )
+                return False
             DeviceRepository.return_device(db_session, device)
             TransactionRepository.log_return(
                 db_session,
@@ -316,18 +324,19 @@ class LockerService:
             )
             return LoanOutcome(False, block)
 
+        limit = max_borrows()
         new_borrowed_count = DeviceRepository.count_borrowed_by_user(
             db_session, user.id
         )
-        if new_borrowed_count >= MAX_BORROWS:
+        if new_borrowed_count >= limit:
             logger.warning(
                 "Transfer failed: %s has reached the borrow limit (%d/%d).",
                 user.display_name,
                 new_borrowed_count,
-                MAX_BORROWS,
+                limit,
             )
             return LoanOutcome(
-                False, f"borrow limit reached ({new_borrowed_count}/{MAX_BORROWS})"
+                False, f"borrow limit reached ({new_borrowed_count}/{limit})"
             )
 
         return LoanOutcome(True)
@@ -382,6 +391,8 @@ class LockerService:
         outcome = LockerService.check_transfer(db_session, user_session, device)
         if not outcome:
             return outcome
+        if device is None or device.current_borrower_id is None:
+            return LoanOutcome(False)
 
         user = user_session.user
         original_borrower_id = device.current_borrower_id
@@ -468,7 +479,7 @@ class LockerService:
         return True
 
     @staticmethod
-    def get_available_devices(db_session: Session) -> list:
+    def get_available_devices(db_session: Session) -> list[Device]:
         """Return all devices with AVAILABLE status.
 
         Args:
@@ -480,7 +491,7 @@ class LockerService:
         return DeviceRepository.get_available_devices(db_session)
 
     @staticmethod
-    def get_user_borrowed_devices(db_session: Session, user_id: int) -> list:
+    def get_user_borrowed_devices(db_session: Session, user_id: int) -> list[Device]:
         """Return all devices currently borrowed by a specific user.
 
         Args:

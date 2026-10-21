@@ -18,6 +18,10 @@ import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from smart_locker.sync.source_import import ImportResult
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +144,7 @@ def _save_unlocked() -> None:
             pass
 
 
-def record_result(trigger: str, result) -> None:
+def record_result(trigger: str, result: "ImportResult") -> None:
     """Record a successful (or partially-errored) import run.
 
     Args:
@@ -176,7 +180,7 @@ def record_error(trigger: str, message: str) -> None:
         _save_unlocked()
 
 
-def get() -> dict:
+def get() -> dict[str, Any]:
     """Return a snapshot of the last import as a plain dict (JSON-serialisable).
 
     Includes ``at_local`` and ``ago`` for the admin footer (local clock + relative).
