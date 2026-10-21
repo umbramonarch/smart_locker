@@ -371,3 +371,89 @@ class TestRegisterDeviceApi:
             json={"locker_slot": 999999},
         )
         assert resp.status_code == 422
+
+    @pytest.mark.parametrize("slot", [15, 50, 100, 500])
+    def test_register_and_set_slot_accept_high_slots(
+        self, client, mock_context, admin_user, test_devices, db_session,
+        tmp_path, monkeypatch, slot
+    ):
+        """Register Device and change-slot accept slots up to the 500 ceiling."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Manufacturer", "Model"],
+            ["PM-XL", "Fluke", "87V"],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+        monkeypatch.setattr(
+            "smart_locker.sync.location_writeback.schedule_write_location",
+            lambda: None,
+        )
+        mock_context.session_mgr.start_session(admin_user)
+        mock_context.pending_tag_bind = None
+
+        reg = client.post(
+            "/api/admin/devices/register",
+            json={"pm_number": "PM-XL", "locker_slot": slot},
+        )
+        assert reg.status_code == 200
+        assert reg.json()["locker_slot"] == slot
+
+        moved = client.post(
+            f"/api/admin/devices/{test_devices[0].id}/slot",
+            json={"locker_slot": slot},
+        )
+        assert moved.status_code == 200
+        assert moved.json()["locker_slot"] == slot
+
+        db_session.expire_all()
+        assert DeviceRepository.find_by_pm(db_session, "PM-XL").locker_slot == slot
+        assert test_devices[0].locker_slot == slot
+
+    def test_register_and_set_slot_reject_501_until_ceiling_raised(
+        self, client, mock_context, admin_user, test_devices, db_session,
+        tmp_path, monkeypatch
+    ):
+        """locker_slot=501 is 422 under the default ceiling and 200 at 600."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Manufacturer"],
+            ["PM-XL", "Fluke"],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+        monkeypatch.setattr(
+            "smart_locker.sync.location_writeback.schedule_write_location",
+            lambda: None,
+        )
+        mock_context.session_mgr.start_session(admin_user)
+        mock_context.pending_tag_bind = None
+
+        reg = client.post(
+            "/api/admin/devices/register",
+            json={"pm_number": "PM-XL", "locker_slot": 501},
+        )
+        assert reg.status_code == 422
+
+        moved = client.post(
+            f"/api/admin/devices/{test_devices[0].id}/slot",
+            json={"locker_slot": 501},
+        )
+        assert moved.status_code == 422
+
+        monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "600")
+
+        reg_again = client.post(
+            "/api/admin/devices/register",
+            json={"pm_number": "PM-XL", "locker_slot": 501},
+        )
+        assert reg_again.status_code == 200
+        assert reg_again.json()["locker_slot"] == 501
+
+        moved_again = client.post(
+            f"/api/admin/devices/{test_devices[0].id}/slot",
+            json={"locker_slot": 501},
+        )
+        assert moved_again.status_code == 200
+
+        db_session.expire_all()
+        assert DeviceRepository.find_by_pm(db_session, "PM-XL").locker_slot == 501
+        assert test_devices[0].locker_slot == 501

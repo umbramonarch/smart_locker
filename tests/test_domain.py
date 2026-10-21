@@ -86,7 +86,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
     assert settings.max_borrows() == 5
     assert settings.default_visible_slots() == 12
-    assert settings.max_locker_slot() == 48
+    assert settings.max_locker_slot() == 500
     assert settings.session_timeout_seconds() == 120
     assert settings.pending_bind_ttl_seconds() == 60
     assert settings.calibration_warn_days() == 14

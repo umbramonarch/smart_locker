@@ -1125,7 +1125,7 @@ All settings live in `.env` (loaded by `config/settings.py`). The Pi template
 | `SMART_LOCKER_DASHBOARD_SHARE_PATH` | (empty) | Folder (or `.html` path) on the locker share for `dashboard.url`; empty skips the launcher |
 | `SMART_LOCKER_PHOTO_INPUT_PATH` | (empty) | Folder watched for device photos; empty disables |
 | `SMART_LOCKER_KEEP_BACKUPS` | `5` | How many old code+DB backup pairs `update.sh` keeps under `./backups` before pruning |
-| `SMART_LOCKER_MAX_LOCKER_SLOT` | `48` | Highest selectable locker slot number |
+| `SMART_LOCKER_MAX_LOCKER_SLOT` | `500` | Highest selectable locker slot number |
 | `SMART_LOCKER_CALIBRATION_WARN_DAYS` | `14` | Days before `calibration_due` that shows `due_soon` |
 | `SMART_LOCKER_ASSET_LABEL` | `PM` | Display label for the asset identifier (e.g. `PM`) |
 

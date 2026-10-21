@@ -1020,7 +1020,7 @@
     "/api/dashboard/devices": {
       "get": {
         "summary": "Dashboard Devices",
-        "description": "Public locker inventory for the dashboard Locker tab.\n\nSQLite devices only (admin-registered locker rows). Unlike\nthe kiosk ``GET /api/devices`` endpoint, this requires no active session.\nDevices are sorted by locker slot then name.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per locker device with status fields and\n                ``has_tag`` (bool). Sensitive fields (internal IDs,\n                image paths, ``tag_hmac``) are excluded.",
+        "description": "Public locker inventory for the dashboard Locker tab.\n\nSQLite devices only (admin-registered locker rows). Unlike\nthe kiosk ``GET /api/devices`` endpoint, this requires no active session.\nDevices are sorted by locker slot then name.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per locker device with ``id``, status\n                fields, and ``has_tag`` (bool). ``id`` lets the\n                dashboard address slot changes on a device just like\n                ``GET /api/dashboard/users`` does for users;\n                sensitive fields (image paths, ``tag_hmac``) are\n                still excluded.",
         "operationId": "dashboard_devices_api_dashboard_devices_get",
         "responses": {
           "200": {
@@ -1034,6 +1034,99 @@
                   },
                   "type": "array",
                   "title": "Response Dashboard Devices Api Dashboard Devices Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/devices/{device_id}/slot": {
+      "post": {
+        "summary": "Dashboard Set Device Slot",
+        "description": "Change one locker device's physical slot (public dashboard).\n\nId-keyed twin of the admin slot endpoint, minus the kiosk session:\nthe dashboard Locker tab addresses rows by the ``id`` that\n``GET /api/dashboard/devices`` returns. Slots are shared, so only\nthe cabinet number changes \u2014 status, tag, and history stay put.\n\nArgs:\n    device_id: Primary key of the locker device.\n    body: New slot number (1..MAX_LOCKER_SLOT).\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``pm_number``, ``locker_slot``.\n\nRaises:\n    HTTPException: 404 unknown device id; 422 slot out of range.",
+        "operationId": "dashboard_set_device_slot_api_dashboard_devices__device_id__slot_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSlotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Set Device Slot Api Dashboard Devices  Device Id  Slot Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/slot": {
+      "post": {
+        "summary": "Dashboard Set Slot By Pm",
+        "description": "Change one locker device's physical slot by PM number (public).\n\nPM-keyed form of ``POST /api/dashboard/devices/{device_id}/slot``\nfor dashboard payloads that know the PM but not the internal id.\nSame shared-slot semantics, validation, and ceiling.\n\nArgs:\n    body: PM number and new slot number (1..MAX_LOCKER_SLOT).\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``pm_number``, ``locker_slot``.\n\nRaises:\n    HTTPException: 400 blank PM; 404 unknown PM; 422 slot out\n        of range.",
+        "operationId": "dashboard_set_slot_by_pm_api_dashboard_slot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardSlotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Dashboard Set Slot By Pm Api Dashboard Slot Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1507,6 +1600,28 @@
   },
   "components": {
     "schemas": {
+      "DashboardSlotBody": {
+        "properties": {
+          "pm_number": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Pm Number"
+          },
+          "locker_slot": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Locker Slot"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pm_number",
+          "locker_slot"
+        ],
+        "title": "DashboardSlotBody",
+        "description": "Dashboard change of the physical locker slot on one locker PM."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {

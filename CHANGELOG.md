@@ -15,6 +15,8 @@ Work on `main` after the `v0.2.0` tag. Merging to `main` is not a release; the n
 - Idempotent local development bootstrap CLI (`python -m scripts.bootstrap_dev` and `--check`) that provisions `.env` keys, SQLite schema, sample locker devices, and preset fake-reader NFC cards/tags in a single command.
 - Expanded `GET /api/config` public configuration endpoint with `max_borrows` (`SMART_LOCKER_MAX_BORROWS`), `default_visible_slots` (`SMART_LOCKER_MIN_SLOTS`), and `max_locker_slot` (`SMART_LOCKER_MAX_LOCKER_SLOT`), plus the configurable device-tag bind TTL `pending_bind_ttl_seconds` (`SMART_LOCKER_PENDING_BIND_TTL`) and the configurable session inactivity timeout `session_timeout_seconds` (`SMART_LOCKER_SESSION_TIMEOUT`).
 - Strict `mypy` type checking across `smart_locker`, `config`, and `scripts`, plus AST-based layered architecture and SQL-boundary verification (`tests/test_architecture.py`).
+- Dynamic locker slot management: the slot grid grows on demand up to `SMART_LOCKER_MAX_LOCKER_SLOT` (default raised to `500`). The kiosk gets a **+ Add Slot** button, a direct `Slot #` jump control, a live slot-occupant preview, automatic first-free-slot preselection, and incremental O(1) slot-grid updates instead of full re-renders.
+- Network dashboard slot editing: `POST /api/dashboard/devices/{device_id}/slot` and `POST /api/dashboard/slot` are reachable from both the 5-tap Admin overlay and the Locker tab, with a `#slot-dialog` showing a live occupant hint and a 1-click **Next free** slot picker.
 
 ### Fixed
 

@@ -58,7 +58,7 @@ function applyAssetLabels(label) {
 }
 
 /**
- * Load SMART_LOCKER_ASSET_LABEL, session timeout, and pending bind TTL from the backend.
+ * Load SMART_LOCKER_ASSET_LABEL, session timeout, pending bind TTL, and slot bounds from the backend.
  * Demo mode keeps the defaults.
  * @returns {Promise<void>}
  */
@@ -75,6 +75,12 @@ async function loadSiteConfig() {
     }
     if (cfg && typeof cfg.pending_bind_ttl_seconds === 'number' && cfg.pending_bind_ttl_seconds >= 1) {
       S.pendingBindTtlSeconds = cfg.pending_bind_ttl_seconds;
+    }
+    if (cfg && typeof cfg.default_visible_slots === 'number' && cfg.default_visible_slots >= 1) {
+      S.defaultVisibleSlots = cfg.default_visible_slots;
+    }
+    if (cfg && typeof cfg.max_locker_slot === 'number' && cfg.max_locker_slot >= 1) {
+      S.maxLockerSlot = cfg.max_locker_slot;
     }
   } catch (_) { /* keep built-in label */ }
 }
@@ -104,6 +110,9 @@ const S = {
   cdSeconds:  120,      // matches SESSION_TIMEOUT_SECONDS in settings.py
   cdWarnAt:   10,       // show warning when N seconds remain
   pendingBindTtlSeconds: 60, // matches PENDING_BIND_TTL_SECONDS in settings.py
+  defaultVisibleSlots: 12, // matches DEFAULT_VISIBLE_SLOTS in settings.py
+  maxLockerSlot: 500,   // matches MAX_LOCKER_SLOT in settings.py
+  customSlotCount: 0,   // session-expandable slot count for the admin slot grid
   lastClickX: null,     // track click origin for circle reveal
   lastClickY: null,
   adminRegistration: false, // true when admin-initiated manual registration is in progress
@@ -701,6 +710,7 @@ async function endSession(fromTimeout = false, fromSSE = false) {
   S.user     = null;
   S.devices  = [];
   S.selected = null;
+  S.customSlotCount = 0;
   adminSessionActive = false;
   closeAdminPanel();
   hideRegisterDeviceOverlay();
@@ -1044,8 +1054,8 @@ function buildGrid(gridId, devices, mode) {
   // Disconnect previous observer if any
   if (grid._scrollObs) { grid._scrollObs.disconnect(); grid._scrollObs = null; }
 
-  // Sort by locker slot number; 99 is a fallback for devices without a slot assignment
-  const sorted = [...devices].sort((a, b) => (a.locker_slot || 99) - (b.locker_slot || 99));
+  // Sort by locker slot number; devices without a slot assignment sort last
+  const sorted = [...devices].sort((a, b) => (a.locker_slot ?? Infinity) - (b.locker_slot ?? Infinity));
 
   const scrollRoot = grid.closest('.grid-wrapper');
   let cardObserver = null;
@@ -2683,7 +2693,23 @@ async function startDeviceTagBind(dev) {
 /** Minimum slot buttons shown in the picker (grows with occupied max + 1). */
 const SLOT_GRID_MIN = 12;
 /** Same cap as the Register Device / change-slot API (MAX_LOCKER_SLOT). */
-const SLOT_GRID_MAX = 48;
+const SLOT_GRID_MAX = 500;
+
+/**
+ * Effective minimum visible slot count in the picker.
+ * @returns {number}
+ */
+function getMinVisibleSlots() {
+  return S.defaultVisibleSlots || SLOT_GRID_MIN;
+}
+
+/**
+ * Effective upper ceiling on locker slot numbers.
+ * @returns {number}
+ */
+function getMaxLockerSlot() {
+  return S.maxLockerSlot || SLOT_GRID_MAX;
+}
 
 /** @type {number|null} Slot chosen on the Add from Excel step. */
 let selectedAddSlot = null;
@@ -2712,10 +2738,122 @@ function occupiedSlots(exceptId) {
 }
 
 /**
+ * Find the lowest unoccupied locker slot number in ``1..getMaxLockerSlot()``.
+ * Falls back to ``1`` if every slot up to the ceiling is occupied.
+ * @param {Map<number, number>} occupied - Slot number to base device count.
+ * @returns {number} Lowest free slot number (1-based).
+ */
+function firstFreeSlot(occupied) {
+  const maxCeiling = getMaxLockerSlot();
+  for (let n = 1; n <= maxCeiling; n++) {
+    if (!occupied.has(n) || occupied.get(n) === 0) return n;
+  }
+  return 1;
+}
+
+/**
+ * Build a human-readable hint describing which devices currently occupy ``slotNum``.
+ * @param {number|null} slotNum - Selected locker slot number, or null if none.
+ * @param {number|null} [exceptId] - Optional device ID to exclude (when moving a device).
+ * @returns {string} Hint text for the slot picker toolbar.
+ */
+function slotOccupantsText(slotNum, exceptId) {
+  if (slotNum == null) return 'Counts show devices after saving.';
+  const occupants = bindDevices.filter(
+    d => d.locker_slot === slotNum && (exceptId == null || d.id !== exceptId),
+  );
+  if (!occupants.length) {
+    return `Slot ${slotNum} is free — counts show devices after saving.`;
+  }
+  const names = occupants.map(d => d.name || d.pm_number || `#${d.id}`);
+  const shown = names.slice(0, 3).join(', ');
+  const extra = names.length > 3 ? ` +${names.length - 3} more` : '';
+  return `Slot ${slotNum} holds ${shown}${extra} — saving shares this slot.`;
+}
+
+/**
+ * Reset a slot grid container so the next renderSlotGrid starts from a clean state.
+ * @param {string} containerId - DOM ID of the slot grid container.
+ */
+function resetSlotGrid(containerId) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.innerHTML = '';
+  el._renderedCount = 0;
+  el._currentCount = 0;
+  el._slotBtns = [];
+}
+
+/**
+ * Create a numbered slot tile button for the slot picker grid.
+ * @param {number} n - Slot number (1-based).
+ * @returns {HTMLButtonElement}
+ */
+function createSlotTileBtn(n) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'bind-slot-btn';
+  btn.dataset.slot = String(n);
+  btn.textContent = String(n);
+  btn.addEventListener('click', () => {
+    const pick = btn._onPick || (btn.parentElement && btn.parentElement._onPick);
+    if (typeof pick === 'function') pick(n);
+  });
+  return btn;
+}
+
+/**
+ * Update a numbered slot tile button's occupancy badge, title, and selection state in-place.
+ * Only mutates DOM attributes/children when occupancy or selection state changed.
+ * @param {HTMLButtonElement} btn - The slot button element.
+ * @param {number} n - Slot number (1-based).
+ * @param {Map<number, number>} occupied - Slot number to base device count.
+ * @param {number|null} selected - Currently selected slot number.
+ * @param {function(number): void} [onPick] - Latest selection callback.
+ */
+function updateSlotTileBtn(btn, n, occupied, selected, onPick) {
+  if (onPick) {
+    btn._onPick = onPick;
+    if (btn.parentElement) btn.parentElement._onPick = onPick;
+  }
+  const occCount = (occupied.get(n) || 0) + (n === selected ? 1 : 0);
+  const isSel = selected === n;
+
+  if (btn._occCount !== occCount) {
+    btn._occCount = occCount;
+    let badge = btn.querySelector('.bind-slot-count');
+    if (occCount > 0) {
+      btn.classList.add('taken');
+      btn.title = `${occCount} unit${occCount === 1 ? '' : 's'} in this slot`;
+      const badgeText = `×${occCount}`;
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'bind-slot-count';
+        badge.textContent = badgeText;
+        btn.appendChild(badge);
+      } else if (badge.textContent !== badgeText) {
+        badge.textContent = badgeText;
+      }
+    } else {
+      btn.classList.remove('taken');
+      btn.removeAttribute('title');
+      if (badge) badge.remove();
+    }
+  }
+
+  if (btn._isSelected !== isSel) {
+    btn._isSelected = isSel;
+    btn.classList.toggle('selected', isSel);
+  }
+}
+
+/**
  * Render a 1..N slot picker showing PREDICTED occupancy: base counts come
  * from ``occupied`` (all units for Add, all-but-the-edited-unit for change
  * slot) and the currently selected slot adds its in-flight +1 — so the
  * numbers preview the state after saving, nothing is written on selection.
+ * Uses incremental DOM updates to preserve scroll position when selecting
+ * or expanding slots via ``+ Add Slot`` / ``Slot #``.
  * @param {string} containerId
  * @param {Map<number, number>} occupied Slot number to base device count.
  * @param {number|null} selected
@@ -2724,29 +2862,117 @@ function occupiedSlots(exceptId) {
 function renderSlotGrid(containerId, occupied, selected, onPick) {
   const el = document.getElementById(containerId);
   if (!el) return;
-  el.innerHTML = '';
+  el._onPick = onPick;
+
+  const minSlots = S.defaultVisibleSlots || SLOT_GRID_MIN;
+  const maxCeiling = S.maxLockerSlot || SLOT_GRID_MAX;
   let maxUsed = 0;
-  occupied.forEach((count, n) => { if (n > maxUsed) maxUsed = n; });
-  // The selected slot is in the grid even when above every occupied one.
-  if (selected != null && selected > maxUsed) maxUsed = selected;
-  const max = Math.min(SLOT_GRID_MAX, Math.max(SLOT_GRID_MIN, maxUsed + 1));
-  for (let n = 1; n <= max; n++) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'bind-slot-btn';
-    btn.textContent = String(n);
-    const count = (occupied.get(n) || 0) + (n === selected ? 1 : 0);
-    if (count > 0) {
-      btn.classList.add('taken');
-      btn.title = `${count} unit${count === 1 ? '' : 's'} in this slot`;
-      const badge = document.createElement('span');
-      badge.className = 'bind-slot-count';
-      badge.textContent = `×${count}`;
-      btn.appendChild(badge);
+  occupied.forEach((c, n) => { if (n > maxUsed) maxUsed = n; });
+  const baseCount = Math.max(
+    minSlots,
+    maxUsed + 1,
+    selected || 0,
+    S.customSlotCount || 0,
+  );
+  const count = Math.min(maxCeiling, baseCount);
+
+  if (!el._renderedCount || count < el._renderedCount || !el.children.length) {
+    el.innerHTML = '';
+    el._renderedCount = 0;
+    el._slotBtns = [];
+  }
+
+  for (let n = 1; n <= el._renderedCount; n++) {
+    const btn = (el._slotBtns && el._slotBtns[n]) || el.querySelector(`[data-slot="${n}"]`);
+    if (btn) updateSlotTileBtn(btn, n, occupied, selected, onPick);
+  }
+
+  let addBtn = el.querySelector('.bind-slot-add');
+  if (count > el._renderedCount) {
+    for (let n = el._renderedCount + 1; n <= count; n++) {
+      const btn = createSlotTileBtn(n);
+      updateSlotTileBtn(btn, n, occupied, selected, onPick);
+      if (el._slotBtns) el._slotBtns[n] = btn;
+      if (addBtn) {
+        el.insertBefore(btn, addBtn);
+      } else {
+        el.appendChild(btn);
+      }
     }
-    if (selected === n) btn.classList.add('selected');
-    btn.addEventListener('click', () => { onPick(n); });
-    el.appendChild(btn);
+    el._renderedCount = count;
+  }
+  el._currentCount = count;
+
+  if (count < maxCeiling) {
+    if (!addBtn) {
+      addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'bind-slot-btn bind-slot-add';
+      addBtn.dataset.action = 'add-slot';
+      addBtn.textContent = '+ Add Slot';
+      addBtn.title = 'Add another locker slot to the grid';
+      addBtn.addEventListener('click', () => {
+        const ceiling = getMaxLockerSlot();
+        const cur = el._currentCount || count;
+        const nextSlot = Math.min(ceiling, cur + 1);
+        S.customSlotCount = Math.max(S.customSlotCount || 0, nextSlot);
+        if (typeof el._onPick === 'function') {
+          el._onPick(nextSlot);
+        }
+        const target = el.querySelector(`[data-slot="${nextSlot}"]`);
+        if (target) {
+          target.scrollIntoView({
+            block: 'nearest',
+            behavior: PERF.lite ? 'auto' : 'smooth',
+          });
+        }
+      });
+      el.appendChild(addBtn);
+    }
+  } else if (addBtn) {
+    addBtn.remove();
+  }
+}
+
+/**
+ * Jump directly to a custom slot number typed into a slot-jump input.
+ * Validates against ``1..getMaxLockerSlot()``, expands ``S.customSlotCount``
+ * if needed, selects the slot, re-renders the grid, and scrolls the tile into view.
+ * @param {string} inputId - DOM ID of the slot jump text input.
+ * @param {string} gridId - DOM ID of the slot grid container.
+ * @param {string} errorId - DOM ID of the inline error paragraph.
+ */
+function jumpToLockerSlot(inputId, gridId, errorId) {
+  const input = document.getElementById(inputId);
+  const grid = document.getElementById(gridId);
+  const errEl = document.getElementById(errorId);
+  if (!input || !grid) return;
+  if (!adminDevicesOk) {
+    if (errEl) {
+      errEl.textContent =
+        'Device list unavailable — back out and retry the list before picking a slot.';
+    }
+    return;
+  }
+  const maxCeiling = getMaxLockerSlot();
+  const trimmed = (input.value || '').trim();
+  const n = /^\d+$/.test(trimmed) ? parseInt(trimmed, 10) : NaN;
+  if (!Number.isInteger(n) || n < 1 || n > maxCeiling) {
+    if (errEl) errEl.textContent = `Slot must be between 1 and ${maxCeiling}.`;
+    return;
+  }
+  if (errEl) errEl.textContent = '';
+  S.customSlotCount = Math.max(S.customSlotCount || 0, n);
+  if (typeof grid._onPick === 'function') {
+    grid._onPick(n);
+  }
+  blurActiveInput();
+  const target = grid.querySelector(`[data-slot="${n}"]`);
+  if (target) {
+    target.scrollIntoView({
+      block: 'nearest',
+      behavior: PERF.lite ? 'auto' : 'smooth',
+    });
   }
 }
 
@@ -2872,20 +3098,27 @@ function openAddFromExcel() {
   }
   document.getElementById('bind-add-search').value = '';
   document.getElementById('bind-add-error').textContent = '';
-  selectedAddSlot = null;
+  const jumpInput = document.getElementById('bind-add-slot-jump');
+  if (jumpInput) jumpInput.value = '';
+  resetSlotGrid('bind-slot-grid');
+  selectedAddSlot = adminDevicesOk ? firstFreeSlot(occupiedSlots()) : null;
   selectedAddPm = null;
   loadRegisterableList();
+  const hintEl = document.getElementById('bind-add-slot-hint');
   const paint = () => {
     if (!adminDevicesOk) {
       // Slot occupancy is unknown — a picker painted now would show no counts.
+      if (hintEl) hintEl.textContent = 'Counts show devices after saving.';
       document.getElementById('bind-add-error').textContent =
         'Device list unavailable — back out and retry the list before picking a slot.';
       return;
     }
     renderSlotGrid('bind-slot-grid', occupiedSlots(), selectedAddSlot, n => {
       selectedAddSlot = n;
+      document.getElementById('bind-add-error').textContent = '';
       paint();
     });
+    if (hintEl) hintEl.textContent = slotOccupantsText(selectedAddSlot);
   };
   paint();
   showBindStep('bind-step-add');
@@ -2937,14 +3170,23 @@ async function submitRegisterDevice() {
  * @param {Object} dev
  */
 function openChangeSlot(dev) {
+  if (USE_DEMO && !adminDevicesOk) {
+    bindDevices = DEMO_DEVICES;
+    adminDevicesOk = true;
+  }
   slotChangeDevice = dev;
   selectedChangeSlot = dev.locker_slot != null ? dev.locker_slot : null;
   document.getElementById('bind-slot-name').textContent =
     `${dev.name} (${dev.pm_number})`;
   document.getElementById('bind-slot-error').textContent = '';
+  const jumpInput = document.getElementById('bind-change-slot-jump');
+  if (jumpInput) jumpInput.value = '';
+  resetSlotGrid('bind-change-slot-grid');
+  const hintEl = document.getElementById('bind-change-slot-hint');
   const paint = () => {
     if (!adminDevicesOk) {
       // Slot occupancy is unknown — a picker painted now would show no counts.
+      if (hintEl) hintEl.textContent = 'Counts show devices after saving.';
       document.getElementById('bind-slot-error').textContent =
         'Device list unavailable — back out and retry the list before picking a slot.';
       return;
@@ -2953,8 +3195,13 @@ function openChangeSlot(dev) {
       'bind-change-slot-grid',
       occupiedSlots(dev.id),
       selectedChangeSlot,
-      n => { selectedChangeSlot = n; paint(); },
+      n => {
+        selectedChangeSlot = n;
+        document.getElementById('bind-slot-error').textContent = '';
+        paint();
+      },
     );
+    if (hintEl) hintEl.textContent = slotOccupantsText(selectedChangeSlot, dev.id);
   };
   paint();
   showBindStep('bind-step-slot');
@@ -3242,8 +3489,24 @@ document.getElementById('bind-add-search').addEventListener('input', () => {
 document.getElementById('bind-add-open').addEventListener('click', () => { openAddFromExcel(); });
 document.getElementById('bind-add-back').addEventListener('click', () => { showBindStep('bind-step-list'); populateBindList(); });
 document.getElementById('bind-add-submit').addEventListener('click', () => { submitRegisterDevice(); });
+document.getElementById('bind-add-slot-jump-btn').addEventListener('click', () => {
+  jumpToLockerSlot('bind-add-slot-jump', 'bind-slot-grid', 'bind-add-error');
+});
+document.getElementById('bind-add-slot-jump').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    jumpToLockerSlot('bind-add-slot-jump', 'bind-slot-grid', 'bind-add-error');
+  }
+});
 document.getElementById('bind-slot-back').addEventListener('click', () => { showBindStep('bind-step-list'); });
 document.getElementById('bind-slot-submit').addEventListener('click', () => { submitChangeSlot(); });
+document.getElementById('bind-change-slot-jump-btn').addEventListener('click', () => {
+  jumpToLockerSlot('bind-change-slot-jump', 'bind-change-slot-grid', 'bind-slot-error');
+});
+document.getElementById('bind-change-slot-jump').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    jumpToLockerSlot('bind-change-slot-jump', 'bind-change-slot-grid', 'bind-slot-error');
+  }
+});
 document.getElementById('admin-export-excel').addEventListener('click', () => { adminExportExcel(); });
 document.getElementById('admin-update').addEventListener('click', () => { adminUpdate(); });
 document.getElementById('admin-stop-system').addEventListener('click', () => { adminStopSystem(); });

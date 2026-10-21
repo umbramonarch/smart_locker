@@ -78,7 +78,7 @@ MAX_BORROWS = _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
 DEFAULT_VISIBLE_SLOTS = _env_int("SMART_LOCKER_MIN_SLOTS", 12, minimum=1)
 
 # Cabinet slot picker and Register Device / change-slot API upper bound.
-MAX_LOCKER_SLOT = _env_int("SMART_LOCKER_MAX_LOCKER_SLOT", 48, minimum=1)
+MAX_LOCKER_SLOT = _env_int("SMART_LOCKER_MAX_LOCKER_SLOT", 500, minimum=1)
 
 # --- Calibration / labels ---
 # Days before the calibration date that the due-soon badge appears.
@@ -114,9 +114,9 @@ def max_locker_slot() -> int:
     """Highest slot number Register Device / change-slot accepts.
 
     Returns:
-        ``SMART_LOCKER_MAX_LOCKER_SLOT`` clamped at 1, or 48.
+        ``SMART_LOCKER_MAX_LOCKER_SLOT`` clamped at 1, or 500.
     """
-    return _env_int("SMART_LOCKER_MAX_LOCKER_SLOT", 48, minimum=1)
+    return _env_int("SMART_LOCKER_MAX_LOCKER_SLOT", 500, minimum=1)
 
 
 def session_timeout_seconds() -> int:

@@ -3,8 +3,9 @@
   Description: Network dashboard. Three tabs: Inventory (live Excel),
                Locker (SQLite), Display (what the kiosk is showing).
                All endpoints are public. Owner change on Inventory
-               (confirm) is not for locker PMs. Five taps on the header
-               clock (within 8s) open users, logs, and
+               (confirm) is not for locker PMs. Locker slot numbers
+               are editable via a confirm dialog. Five taps on the
+               header clock (within 8s) open users, logs, and
                NFC unbind / arm-bind.
                Locker shows Tagged / No tag.
   Project: smart_locker/frontend
@@ -153,6 +154,24 @@
       <div class="owner-dialog-actions">
         <button type="button" class="owner-cancel" id="rename-cancel">Cancel</button>
         <button type="button" class="owner-confirm" id="rename-confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="owner-dialog" id="slot-dialog" hidden>
+    <div class="owner-dialog-card" role="dialog" aria-labelledby="slot-dialog-title">
+      <h3 class="owner-dialog-title" id="slot-dialog-title">Change locker slot</h3>
+      <p class="owner-dialog-pm" id="slot-dialog-pm"></p>
+      <label class="owner-dialog-label" for="slot-input">Slot number</label>
+      <div class="slot-dialog-row">
+        <input type="number" class="search-input" id="slot-input" min="1" max="500" step="1" autocomplete="off">
+        <button type="button" class="admin-tag-btn slot-next-free-btn" id="slot-next-free">Next free</button>
+      </div>
+      <p class="slot-dialog-hint" id="slot-dialog-hint"></p>
+      <p class="error-msg" id="slot-dialog-error" style="display:none"></p>
+      <div class="owner-dialog-actions">
+        <button type="button" class="owner-cancel" id="slot-cancel">Cancel</button>
+        <button type="button" class="owner-confirm" id="slot-confirm">Confirm</button>
       </div>
     </div>
   </div>

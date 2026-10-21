@@ -6,7 +6,8 @@
  * Project: smart_locker/frontend
  * Notes: Tabs for Inventory / Locker / Display. Status badges stay
  *        colour-coded. Inventory owner edit (non-locker PMs) uses a
- *        confirm dialog. The 5-tap header clock opens
+ *        confirm dialog. Locker slot numbers are editable the same
+ *        way. The 5-tap header clock opens
  *        users / logs / NFC unbind and arm-bind. Responsive down to ~600px.
  */
 
@@ -690,6 +691,7 @@ body {
 
 /* Dialogs sit above the users overlay. */
 #rename-dialog { z-index: 50; }
+#slot-dialog { z-index: 50; }
 .user-role-select { font-family: var(--font-body); font-size: 0.85rem; padding: 0.25rem 0.5rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
 
 .user-role-controls,
@@ -718,4 +720,52 @@ body {
   border-color: #ef7070;
   background: rgba(239, 112, 112, 0.1);
   color: #ffc1c1;
+}
+
+/* --- Locker slot edit ----------------------------------------------------- */
+/* Clickable slot number in the Locker tab and the 5-tap overlay. */
+.slot-btn {
+  font-family: var(--font-body);
+  font-size: inherit;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.slot-btn:hover {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.slot-dialog-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+/* The number input takes the remaining width; "Next free" keeps its label. */
+.slot-dialog-row .search-input {
+  flex: 1;
+  width: auto;
+}
+
+.slot-next-free-btn {
+  white-space: nowrap;
+  margin-right: 0;
+  padding: 0.42rem 0.7rem;
+}
+
+.slot-dialog-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-top: 0.45rem;
+}
+
+.slot-dialog-hint:empty {
+  display: none;
 }

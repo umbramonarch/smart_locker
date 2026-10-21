@@ -75,6 +75,19 @@ class SetSlotRequest(BaseModel):
         return _check_locker_slot(value)
 
 
+class DashboardSlotBody(BaseModel):
+    """Dashboard change of the physical locker slot on one locker PM."""
+
+    pm_number: str = Field(..., min_length=1, max_length=50)
+    locker_slot: int = Field(..., ge=1)
+
+    @field_validator("locker_slot")
+    @classmethod
+    def _slot_within_ceiling(cls, value: int) -> int:
+        """Enforce the dynamic ``max_locker_slot()`` ceiling."""
+        return _check_locker_slot(value)
+
+
 class KioskDisplayBody(BaseModel):
     """Kiosk heartbeat of the screen currently shown on the Riverdi."""
 
