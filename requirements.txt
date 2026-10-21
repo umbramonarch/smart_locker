@@ -3,7 +3,7 @@
 # still applies for Windows/macOS dev machines, where pip installs it normally.
 pyscard==2.3.1
 cryptography==50.0.0
-SQLAlchemy==2.1.1
+SQLAlchemy==2.1.5
 python-dotenv==1.2.3
 openpyxl==3.1.5
 fastapi==0.141.1
