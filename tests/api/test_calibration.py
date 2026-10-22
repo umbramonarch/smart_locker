@@ -173,8 +173,9 @@ class TestCalibrationBorrowBlock:
         self, client, mock_context, test_user, admin_user, db_session
     ):
         """Handover of an overdue unit succeeds and records transfer audit logs."""
+        due = TODAY - timedelta(days=1)
         device = _mk_device(
-            db_session, pm="PM-106", slot=16, cal=TODAY - timedelta(days=1)
+            db_session, pm="PM-106", slot=16, cal=due
         )
         DeviceRepository.borrow(db_session, device, admin_user.id)
         db_session.commit()
@@ -183,8 +184,13 @@ class TestCalibrationBorrowBlock:
         resp = client.post(f"/api/devices/{device.id}/transfer")
         assert resp.status_code == 200
         data = resp.json()
+        expected_warning = (
+            f"Warning: Calibration is overdue by 1 day(s) (due {due.isoformat()})."
+        )
         assert data["success"] is True
         assert data["message"] == f"{device.name} transferred to you."
+        assert data["calibration_state"] == "overdue"
+        assert data["calibration_warning"] == expected_warning
 
         db_session.expire_all()
         device = DeviceRepository.find_by_id(db_session, device.id)
@@ -192,10 +198,15 @@ class TestCalibrationBorrowBlock:
         assert device.current_borrower_id == test_user.id
         txns = TransactionRepository.get_device_history(db_session, device.id)
         assert len(txns) == 2
-        assert {t.transaction_type for t in txns} == {
+        by_type = {t.transaction_type: t for t in txns}
+        assert set(by_type) == {
             TransactionType.RETURN,
             TransactionType.BORROW,
         }
+        assert (
+            by_type[TransactionType.BORROW].notes
+            == f"transferred from {admin_user.display_name}; {expected_warning}"
+        )
 
 
 class TestCalibrationPayload:
@@ -384,15 +395,23 @@ class TestCalibrationPayload:
         )
         assert resp.status_code == 200
         data = resp.json()
+        expected_warning = f"Warning: Calibration is due today ({TODAY.isoformat()})."
         assert data["success"] is True
         assert data["message"] == f"{device.name} transferred to you."
+        assert data["calibration_state"] == "due"
+        assert data["calibration_warning"] == expected_warning
         db_session.expire_all()
         device = DeviceRepository.find_by_id(db_session, device.id)
         assert device.status == DeviceStatus.BORROWED
         assert device.current_borrower_id == admin_user.id
         txns = TransactionRepository.get_device_history(db_session, device.id)
         assert len(txns) == 2
-        assert {t.transaction_type for t in txns} == {
+        by_type = {t.transaction_type: t for t in txns}
+        assert set(by_type) == {
             TransactionType.RETURN,
             TransactionType.BORROW,
         }
+        assert (
+            by_type[TransactionType.BORROW].notes
+            == f"transferred from {test_user.display_name}; {expected_warning}"
+        )

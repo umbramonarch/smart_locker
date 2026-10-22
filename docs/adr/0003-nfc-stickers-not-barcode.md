@@ -11,8 +11,6 @@ Status: accepted
 
 Colleagues need to identify the exact locker unit after a work-card login. An earlier GUIDE sketch used a USB HID barcode scanner (`GET /api/devices/barcode/{barcode}`). That extra device fights Chromium kiosk focus and occupies a USB port. The ACR1252U already returns a UID.
 
-Shipped plan: `docs/planning/nfc-device-tags.md` (merged in MR #3).
-
 ## Options
 
 1. USB barcode scanner + `devices.barcode` from Excel.
@@ -26,5 +24,5 @@ We pick **option 2** because the reader is already in the path, stickers share t
 ## Consequences
 
 - Good: one reader, no HID focus fights, same security model as work cards.
-- Cost / follow-up: one sticker per device; re-bind replaces the HMAC. Do not reuse `devices.barcode`. Keep `docs/planning/nfc-device-tags.md` as history, not open work.
+- Cost / follow-up: one sticker per device; re-bind replaces the HMAC. Do not reuse `devices.barcode`.
 - Hardware / recovery if this is firmware: N/A — USB NFC, not a HAT.

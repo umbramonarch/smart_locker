@@ -307,6 +307,23 @@ def test_locker_service_borrows_due_and_overdue_devices_with_warning_metadata(
     assert len(overdue_txns) == 1
     assert overdue_txns[0].notes == expected_overdue_warn
 
+    receiver = _create_user(db_session, "Calibration Receiver")
+    db_session.commit()
+    receiver_session = UserSession(user=receiver, timeout_seconds=120)
+    transfer_res = LockerService.transfer_device(
+        db_session, receiver_session, overdue_dev.id
+    )
+    assert transfer_res.success is True
+    assert transfer_res.calibration_state == "overdue"
+    assert transfer_res.calibration_warning == expected_overdue_warn
+    overdue_txns = TransactionRepository.get_device_history(
+        db_session, overdue_dev.id
+    )
+    assert (
+        overdue_txns[0].notes
+        == f"transferred from Calibration Borrower; {expected_overdue_warn}"
+    )
+
 
 def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> None:
     """Kiosk JS and CSS allow borrowing due/overdue devices with a warning CTA."""
@@ -330,6 +347,16 @@ def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> No
     assert "Calibration Overdue" not in open_detail_block
     assert "Confirm Borrow (Calibration Warning)" in open_detail_block
     assert "cal-warn" in open_detail_block
+
+    open_handover_block = app_js.split("function openHandover(")[1].split(
+        "function closeHandover(", 1
+    )[0]
+    assert "data.calibration_warning" in open_handover_block
+
+    accept_handover_block = app_js.split("async function acceptHandover(")[1].split(
+        "/* =", 1
+    )[0]
+    assert "result.calibration_warning" in accept_handover_block
 
     assert ".cal-row-overdue" in style_css
     assert ".cal-row-due" in style_css

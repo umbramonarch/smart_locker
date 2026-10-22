@@ -1545,7 +1545,11 @@ function openHandover(data) {
   S.handoverDeviceId = data.device_id;
   const msgEl = document.getElementById('handover-msg');
   if (msgEl) {
-    msgEl.textContent = data.device_name + ' is currently assigned to ' + data.current_holder_name + '. Transfer responsibility to ' + data.user_name + '?';
+    let msg = data.device_name + ' is currently assigned to ' + data.current_holder_name + '. Transfer responsibility to ' + data.user_name + '?';
+    if (data.calibration_warning) {
+      msg += ' ' + data.calibration_warning;
+    }
+    msgEl.textContent = msg;
   }
   // Remember where the handover was opened from, but do not overwrite
   // S.prevScreen — that already tracks the grid behind device-detail.
@@ -1607,7 +1611,10 @@ async function acceptHandover() {
   if (deviceId == null || !from) return;
   const result = await apiTransfer(deviceId);
   if (result && result.success) {
-    showToast(result.message, 'success');
+    const msg = result.calibration_warning
+      ? `${result.message} ${result.calibration_warning}`
+      : result.message;
+    showToast(msg, 'success');
     closeHandover();
     if (from === 'borrow') {
       await openBorrow();
@@ -3540,7 +3547,7 @@ document.querySelectorAll('.back-btn').forEach(btn =>
 );
 
 document.getElementById('detail-close').addEventListener('click',  () => { closeDetail();      });
-document.getElementById('confirm-btn').addEventListener('click',   () => { const b = document.getElementById('confirm-btn'); confirmAction(); });
+document.getElementById('confirm-btn').addEventListener('click',   () => { confirmAction();    });
 document.getElementById('stay-btn').addEventListener('click',      () => { dismissInactivity(); });
 document.getElementById('overlay-slot').addEventListener('click',  () => { dismissSlotOverlay(); });
 document.getElementById('handover-accept').addEventListener('click', () => { acceptHandover(); });

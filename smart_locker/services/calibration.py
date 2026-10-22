@@ -42,12 +42,15 @@ def _as_date(due: date | datetime | str | None) -> date | None:
 def _evaluate(
     due: date | datetime | str | None,
     today: date | None = None,
+    warn_days: int | None = None,
 ) -> tuple[date | None, int | None, CalibrationState | None, str | None]:
     """Single-pass calibration evaluation resolving date, days left, state, and warning.
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
         today: Reference date; defaults to ``date.today()``.
+        warn_days: Pre-fetched due-soon warning window in days; defaults to
+            ``calibration_warn_days()``.
 
     Returns:
         tuple: ``(d, n, state, warning)``.
@@ -64,14 +67,25 @@ def _evaluate(
     elif n == 0:
         state = "due"
         warning = f"Warning: Calibration is due today ({d.isoformat()})."
-    elif n <= calibration_warn_days():
-        state = "due_soon"
-        warning = f"Note: Calibration is due in {n} day(s) ({d.isoformat()})."
     else:
-        state = "ok"
-        warning = None
+        threshold = calibration_warn_days() if warn_days is None else warn_days
+        if n <= threshold:
+            state = "due_soon"
+            warning = f"Note: Calibration is due in {n} day(s) ({d.isoformat()})."
+        else:
+            state = "ok"
+            warning = None
 
     return (d, n, state, warning)
+
+
+def calibration_snapshot() -> tuple[date, int]:
+    """Snapshot ``(today, warn_days)`` once for batch feed serialization.
+
+    Returns:
+        tuple: ``(_today(), calibration_warn_days())``.
+    """
+    return (_today(), calibration_warn_days())
 
 
 def days_left(
@@ -149,17 +163,20 @@ def borrow_block_reason(
 def calibration_fields(
     due: date | datetime | str | None,
     today: date | None = None,
+    warn_days: int | None = None,
 ) -> dict[str, Any]:
     """API payload fields for one device's calibration state.
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
         today: Reference date; defaults to ``date.today()``.
+        warn_days: Pre-fetched due-soon warning window in days; defaults to
+            ``calibration_warn_days()``.
 
     Returns:
         dict: ``{"calibration_state": ..., "calibration_days_left": ..., "calibration_warning": ...}``.
     """
-    _, n, state, warning = _evaluate(due, today)
+    _, n, state, warning = _evaluate(due, today, warn_days)
     return {
         "calibration_state": state,
         "calibration_days_left": n,

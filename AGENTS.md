@@ -8,7 +8,7 @@
 - `scripts/`: CLI utilities (`bootstrap_dev.py`, `generate_key.py`, `init_db.py`, `migrate_db.py`, `enroll_card.py`, `enroll_device_tag.py`, `import_devices.py`, `update_device.py`, `sync_source.py`, `seed_fake_nfc.py`, `export_openapi.py`, `copy_update.py`).
 - `deploy/`: Raspberry Pi 4 appliance provisioning (`install/`, `systemd/`, `kiosk/`, `mount/`, `wheelhouse/`, `system-packages/`).
 - `tests/`: Hardware-free pytest suite (`tests/`, `tests/api/`, `tests/e2e/`).
-- `docs/`: Architecture Decision Records (`docs/adr/`), planning notes (`docs/planning/`), and exported OpenAPI 3.1 schema (`docs/openapi.json`).
+- `docs/`: Architecture Decision Records (`docs/adr/`), implementation plans (`docs/plans/`), and exported OpenAPI 3.1 schema (`docs/openapi.json`).
 
 ## Build, Test, and Development Commands
 

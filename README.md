@@ -86,7 +86,7 @@ smart_locker/
 │   ├── services/
 │   │   ├── locker_service.py    # Borrow/return/transfer rules (per-user limit, admin overrides)
 │   │   ├── device_registration.py # Catalog device registration into locker slots + write-back scheduling
-│   │   ├── calibration.py       # Calibration status calculation and borrow-gate checks
+│   │   ├── calibration.py       # Calibration status calculation and warning messages
 │   │   ├── owner_edit.py        # Dashboard Inventory owner change (Excel; not locker PMs)
 │   │   ├── user_service.py      # User enrollment, role/rename/deactivation, public/admin views
 │   │   └── appliance.py         # Appliance update, service stop, and shutdown orchestration
@@ -120,7 +120,7 @@ smart_locker/
 │   └── copy_update.py           # Fill locker-updates/ and copy onto a USB stick
 ├── tests/                       # hardware-free pytest suite
 ├── docs/adr/                    # architecture decision records
-├── docs/planning/               # historical plans (keep nfc-device-tags.md)
+├── docs/plans/                  # implementation plans
 ├── docs/openapi.json            # generated OpenAPI 3.1 specification
 ├── .github/                     # Issue/PR templates, Dependabot, CODEOWNERS + pytest/ruff/mypy CI
 ├── requirements.txt             # pinned runtime + test dependencies

@@ -14,6 +14,7 @@ import ipaddress
 import json
 import time
 from collections.abc import Generator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -239,12 +240,23 @@ def _pending_nfc_conflict() -> str | None:
     return None
 
 
-def _device_payload(d: Device, current_user_id: int | None = None) -> dict[str, Any]:
-    """Serialize one locker device for the kiosk/admin device feeds.
+def _device_payload(
+    d: Device,
+    current_user_id: int | None = None,
+    *,
+    include_image_path: bool = True,
+    today: date | None = None,
+    warn_days: int | None = None,
+) -> dict[str, Any]:
+    """Serialize one locker device for the kiosk/admin/dashboard device feeds.
 
     Args:
         d: Device row.
         current_user_id: Session user id; their borrows read ``"You"``.
+        include_image_path: Whether to include ``image_path`` (omitted on public
+            dashboard device feed).
+        today: Optional pre-fetched reference date for batch serialization.
+        warn_days: Optional pre-fetched due-soon window for batch serialization.
 
     Returns:
         JSON-ready device record.
@@ -255,7 +267,7 @@ def _device_payload(d: Device, current_user_id: int | None = None) -> dict[str, 
             borrower_name = "You"
         elif d.current_borrower is not None:
             borrower_name = d.current_borrower.display_name
-    return {
+    payload: dict[str, Any] = {
         "id": d.id,
         "pm_number": d.pm_number,
         "name": d.name,
@@ -265,13 +277,23 @@ def _device_payload(d: Device, current_user_id: int | None = None) -> dict[str, 
         "model": d.model,
         "locker_slot": d.locker_slot,
         "description": d.description,
-        "image_path": d.image_path,
-        "calibration_due": d.calibration_due.isoformat() if d.calibration_due else None,
-        **calibration_fields(d.calibration_due),
-        "status": d.status.value,
-        "borrower_name": borrower_name,
-        "has_tag": d.tag_hmac is not None,
     }
+    if include_image_path:
+        payload["image_path"] = d.image_path
+    payload.update(
+        {
+            "calibration_due": (
+                d.calibration_due.isoformat() if d.calibration_due else None
+            ),
+            **calibration_fields(
+                d.calibration_due, today=today, warn_days=warn_days
+            ),
+            "status": d.status.value,
+            "borrower_name": borrower_name,
+            "has_tag": d.tag_hmac is not None,
+        }
+    )
+    return payload
 
 
 def _normalize_kiosk_screen(raw: str) -> str:

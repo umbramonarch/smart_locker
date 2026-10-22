@@ -596,7 +596,7 @@ class DeviceRepository:
         """
         stmt = select(Device.pm_number)
         return {
-            pm_number.strip().casefold()
+            pm_match_key(pm_number)
             for pm_number in session.execute(stmt).scalars()
             if pm_number
         }

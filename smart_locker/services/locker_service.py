@@ -414,10 +414,25 @@ class LockerService:
         if device is None or device.current_borrower_id is None:
             return LoanOutcome(False)
 
-        user = user_session.user
         original_borrower_id = device.current_borrower_id
-        original_borrower = UserRepository.find_by_id(db_session, original_borrower_id)
+        original_borrower = (
+            device.current_borrower
+            if "current_borrower" in device.__dict__ and device.current_borrower is not None
+            else UserRepository.find_by_id(db_session, original_borrower_id)
+        )
         original_name = original_borrower.display_name if original_borrower else "unknown"
+
+        borrow_notes = (
+            notes
+            if notes is not None
+            else f"transferred from {original_name}"
+        )
+        if (
+            notes is None
+            and outcome.calibration_state in ("due", "overdue")
+            and outcome.calibration_warning
+        ):
+            borrow_notes = f"{borrow_notes}; {outcome.calibration_warning}"
 
         DeviceRepository.return_device(db_session, device)
         TransactionRepository.log_return(
@@ -431,18 +446,28 @@ class LockerService:
             db_session,
             user.id,
             device_id,
-            notes=f"transferred from {original_name}",
+            notes=borrow_notes,
         )
         user_session.touch()
         _write_location(db_session)
 
-        logger.info(
-            "%s transferred %s (device=%d) from user %d",
-            user.display_name,
-            device.name,
-            device_id,
-            original_borrower_id,
-        )
+        if outcome.calibration_warning:
+            logger.info(
+                "%s transferred %s (device=%d) from user %d [calibration warning: %s]",
+                user.display_name,
+                device.name,
+                device_id,
+                original_borrower_id,
+                outcome.calibration_warning,
+            )
+        else:
+            logger.info(
+                "%s transferred %s (device=%d) from user %d",
+                user.display_name,
+                device.name,
+                device_id,
+                original_borrower_id,
+            )
         return LoanOutcome(
             True,
             calibration_warning=outcome.calibration_warning,

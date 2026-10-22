@@ -208,6 +208,8 @@ def test_tap_on_other_users_device_requests_handover_then_transfer(e2e):
     assert payload["current_holder_name"] == "User A"
     assert payload["user_id"] == user_b
     assert payload["user_name"] == "User B"
+    assert payload["calibration_state"] is None
+    assert payload["calibration_warning"] is None
 
     # The kiosk confirms the handover via the transfer endpoint (B's session).
     resp = h.client.post(f"/api/devices/{device_id}/transfer")
@@ -215,6 +217,8 @@ def test_tap_on_other_users_device_requests_handover_then_transfer(e2e):
     assert resp.json() == {
         "success": True,
         "message": "Analyzer transferred to you.",
+        "calibration_state": None,
+        "calibration_warning": None,
     }
 
     device = get_device(h, device_id)
@@ -326,8 +330,8 @@ def test_session_tap_on_cal_due_tag_borrows_with_warning(e2e):
     assert h.client.get("/api/session").json()["active"] is True
 
 
-def test_handover_prompt_suppressed_for_overdue_device(e2e):
-    """B taps A's overdue unit: handover prompt is emitted (overdue does not block)."""
+def test_handover_prompt_emitted_for_overdue_device(e2e):
+    """B taps A's overdue unit: handover prompt carries calibration warning."""
     from datetime import date, timedelta
 
     h = e2e()
@@ -344,10 +348,13 @@ def test_handover_prompt_suppressed_for_overdue_device(e2e):
     h.tap(TAG_HANDOVER_CAL)
 
     payload = h.wait_event("handover_requested")
+    expected_warn = f"Warning: Calibration is overdue by 1 day(s) (due {due.isoformat()})."
     assert payload["device_id"] == device_id
     assert payload["device_name"] == "Overdue Meter"
     assert payload["current_holder_id"] == user_a
     assert payload["user_id"] == user_b
+    assert payload["calibration_state"] == "overdue"
+    assert payload["calibration_warning"] == expected_warn
 
     assert h.client.get("/api/session").json()["active"] is True
 

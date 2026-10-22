@@ -381,6 +381,8 @@ def _auto_intent(
                 "current_holder_name": current_holder_name,
                 "user_id": user.id,
                 "user_name": user.display_name,
+                "calibration_state": check.calibration_state,
+                "calibration_warning": check.calibration_warning,
             },
             cli_message=f"{name} is held by {current_holder_name}. Transfer to {user.display_name}?",
         )
