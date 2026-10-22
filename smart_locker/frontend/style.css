@@ -633,6 +633,9 @@ body::after {
   color: var(--accent);
   margin: 0.35rem 0 0;
 }
+.menu-borrow-count.at-limit {
+  color: var(--warning);
+}
 
 /* Enhancement B: staggered button entrance */
 .menu-actions {

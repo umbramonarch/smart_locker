@@ -7,7 +7,7 @@ Description: Borrow/return business logic for the Smart Locker system. Enforces
              Location back into the catalog Excel (best-effort).
 Project: smart_locker/services
 Notes: The borrow limit is configured via MAX_BORROWS in config/settings.py
-       (default 5). Admins can return any device on behalf of the original
+       (default 15). Admins can return any device on behalf of the original
        borrower. Idle sticker taps use return_unattended (no work card).
        Excel write-back never raises; SQLite remains the locker source of truth.
 """

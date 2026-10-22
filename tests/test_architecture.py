@@ -242,7 +242,7 @@ class TestConfigEndpointContract:
         assert resp.status_code == 200
         assert resp.json() == {
             "asset_label": "PM number",
-            "max_borrows": 5,
+            "max_borrows": 15,
             "calibration_warn_days": 14,
             "default_visible_slots": 12,
             "max_locker_slot": 500,

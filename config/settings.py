@@ -71,7 +71,7 @@ PENDING_BIND_TTL_SECONDS = _env_int("SMART_LOCKER_PENDING_BIND_TTL", 60, minimum
 
 # --- Borrow limit ---
 # Maximum number of devices a single user may borrow concurrently
-MAX_BORROWS = _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
+MAX_BORROWS = _env_int("SMART_LOCKER_MAX_BORROWS", 15, minimum=1)
 
 # --- Locker slots ---
 # Slots always shown on the kiosk cabinet grid, even when empty.
@@ -96,9 +96,9 @@ def max_borrows() -> int:
     """Maximum concurrent borrows per user.
 
     Returns:
-        ``SMART_LOCKER_MAX_BORROWS`` clamped at 1, or 5.
+        ``SMART_LOCKER_MAX_BORROWS`` clamped at 1, or 15.
     """
-    return _env_int("SMART_LOCKER_MAX_BORROWS", 5, minimum=1)
+    return _env_int("SMART_LOCKER_MAX_BORROWS", 15, minimum=1)
 
 
 def default_visible_slots() -> int:

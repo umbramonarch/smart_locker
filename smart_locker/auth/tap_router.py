@@ -18,6 +18,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from config.settings import max_borrows
 from smart_locker.auth.session_manager import SessionManager
 from smart_locker.database.models import Device, DeviceStatus, User, UserRole
 from smart_locker.database.repositories import DeviceRepository, UserRepository
@@ -155,18 +156,31 @@ def handle_insert(
     )
 
 
-def _device_action(device: Device, *, success: bool, action: str, message: str) -> TapResult:
+def _device_action(
+    device: Device,
+    *,
+    success: bool,
+    action: str,
+    message: str,
+    borrowed_count: int | None = None,
+    max_borrows_limit: int | None = None,
+) -> TapResult:
     """SSE ``device_action`` payload. Includes ``locker_slot`` for the slot overlay."""
+    payload: dict[str, Any] = {
+        "success": success,
+        "action": action,
+        "message": message,
+        "device_id": device.id,
+        "device_name": device.name,
+        "locker_slot": device.locker_slot,
+    }
+    if borrowed_count is not None:
+        payload["borrowed_count"] = borrowed_count
+    if max_borrows_limit is not None:
+        payload["max_borrows"] = max_borrows_limit
     return TapResult(
         event="device_action",
-        payload={
-            "success": success,
-            "action": action,
-            "message": message,
-            "device_id": device.id,
-            "device_name": device.name,
-            "locker_slot": device.locker_slot,
-        },
+        payload=payload,
         cli_message=message,
     )
 
@@ -201,6 +215,10 @@ def _handle_idle(
                     "name": user.display_name,
                     "role": user.role.value,
                 },
+                "borrowed_count": DeviceRepository.count_borrowed_by_user(
+                    db_session, user.id
+                ),
+                "max_borrows": max_borrows(),
             },
             cli_message=f"Welcome, {user.display_name}!",
         )
@@ -299,7 +317,14 @@ def _auto_intent(
                 message += f": {outcome.reason}"
             message += "."
         return _device_action(
-            device, success=outcome.success, action="borrow" if outcome else "refused", message=message
+            device,
+            success=outcome.success,
+            action="borrow" if outcome else "refused",
+            message=message,
+            borrowed_count=DeviceRepository.count_borrowed_by_user(
+                db_session, user_session.user.id
+            ),
+            max_borrows_limit=max_borrows(),
         )
 
     if device.status == DeviceStatus.BORROWED:
@@ -308,7 +333,14 @@ def _auto_intent(
             success = LockerService.return_device(db_session, user_session, device.id)
             message = f"{name} returned." if success else f"Could not return {name}."
             return _device_action(
-                device, success=success, action="return", message=message
+                device,
+                success=success,
+                action="return",
+                message=message,
+                borrowed_count=DeviceRepository.count_borrowed_by_user(
+                    db_session, user_session.user.id
+                ),
+                max_borrows_limit=max_borrows(),
             )
 
         # Another user holds the device; offer a handover instead of failing —
@@ -323,7 +355,14 @@ def _auto_intent(
                 message += f": {check.reason}"
             message += "."
             return _device_action(
-                device, success=False, action="refused", message=message
+                device,
+                success=False,
+                action="refused",
+                message=message,
+                borrowed_count=DeviceRepository.count_borrowed_by_user(
+                    db_session, user_session.user.id
+                ),
+                max_borrows_limit=max_borrows(),
             )
         return TapResult(
             event="handover_requested",
@@ -345,4 +384,13 @@ def _auto_intent(
     if outcome.reason:
         message += f": {outcome.reason}"
     message += "."
-    return _device_action(device, success=False, action="refused", message=message)
+    return _device_action(
+        device,
+        success=False,
+        action="refused",
+        message=message,
+        borrowed_count=DeviceRepository.count_borrowed_by_user(
+            db_session, user_session.user.id
+        ),
+        max_borrows_limit=max_borrows(),
+    )

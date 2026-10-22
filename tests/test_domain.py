@@ -84,7 +84,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         "SMART_LOCKER_ASSET_LABEL",
     ):
         monkeypatch.delenv(name, raising=False)
-    assert settings.max_borrows() == 5
+    assert settings.max_borrows() == 15
     assert settings.default_visible_slots() == 12
     assert settings.max_locker_slot() == 500
     assert settings.session_timeout_seconds() == 120
@@ -165,7 +165,7 @@ def test_settings_session_and_borrow_defaults_preserved_on_reload(
     monkeypatch.delenv("SMART_LOCKER_PENDING_BIND_TTL", raising=False)
     try:
         importlib.reload(settings)
-        assert settings.MAX_BORROWS == 5
+        assert settings.MAX_BORROWS == 15
         assert settings.SESSION_TIMEOUT_SECONDS == 120
         assert settings.PENDING_BIND_TTL_SECONDS == 60
     finally:

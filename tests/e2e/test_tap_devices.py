@@ -100,6 +100,8 @@ def test_session_tap_on_available_tag_borrows_device(e2e):
     assert payload["device_id"] == device_id
     assert payload["device_name"] == "Scope"
     assert payload["locker_slot"] == 22
+    assert payload["borrowed_count"] == 1
+    assert payload["max_borrows"] == 15
 
     device = get_device(h, device_id)
     assert device.status == DeviceStatus.BORROWED
@@ -136,6 +138,8 @@ def test_session_tap_on_own_borrowed_tag_returns_device(e2e):
     assert returned["message"] == "Camera returned."
     assert returned["device_id"] == device_id
     assert returned["locker_slot"] == 23
+    assert returned["borrowed_count"] == 0
+    assert returned["max_borrows"] == 15
 
     device = get_device(h, device_id)
     assert device.status == DeviceStatus.AVAILABLE
@@ -369,7 +373,7 @@ def test_handover_prompt_suppressed_at_borrow_limit(e2e):
         )
         _mark_borrowed(h, held_id, user_b)
     device_id = add_device(
-        h, name="Handover Target", pm_number="PM-9105", locker_slot=45,
+        h, name="Handover Target", pm_number="PM-9199", locker_slot=40 + MAX_BORROWS,
         tag_uid=TAG_HANDOVER_LIMIT,
     )
     _mark_borrowed(h, device_id, user_a)

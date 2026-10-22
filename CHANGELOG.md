@@ -17,6 +17,9 @@ Work on `main` after the `v0.2.0` tag. Merging to `main` is not a release; the n
 - Strict `mypy` type checking across `smart_locker`, `config`, and `scripts`, plus AST-based layered architecture and SQL-boundary verification (`tests/test_architecture.py`).
 - Dynamic locker slot management: the slot grid grows on demand up to `SMART_LOCKER_MAX_LOCKER_SLOT` (default raised to `500`). The kiosk gets a **+ Add Slot** button, a direct `Slot #` jump control, a live slot-occupant preview, automatic first-free-slot preselection, and incremental slot-grid DOM updates that preserve scroll position instead of full re-renders.
 - Network dashboard slot editing: `POST /api/dashboard/devices/{device_id}/slot` and `POST /api/dashboard/slot` are reachable from both the 5-tap Admin overlay and the Locker tab, with a `#slot-dialog` showing a live occupant hint and a 1-click **Next free** slot picker.
+- Raised the default per-user concurrent borrow limit (`SMART_LOCKER_MAX_BORROWS` / `MAX_BORROWS` / `max_borrows()`) from `5` to `15`, wired the kiosk UI (`S.maxBorrows`) and demo mode to `/api/config`, and added detail-overlay pre-flight limit feedback.
+- Enriched `auth_success` and `device_action` SSE payloads with live `borrowed_count` and `max_borrows` metadata so the kiosk main-menu borrow counter updates immediately without waiting for a full catalog fetch.
+- Added eager-loading (`selectinload(Device.current_borrower)`) on `DeviceRepository` feed queries to eliminate N+1 borrower lookups at higher borrow limits, plus a composite SQLite index `ix_devices_status_borrower` on `devices (status, current_borrower_id)`.
 
 ### Fixed
 
