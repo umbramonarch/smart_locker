@@ -171,6 +171,18 @@ def test_kiosk_frontend_uses_dynamic_max_borrows_contract() -> None:
     open_detail_block = app_js.split("function openDetail(")[1].split(
         "function closeDetail(", 1
     )[0]
+    update_count_block = app_js.split("async function updateMenuBorrowCount(")[1].split(
+        "function setMenuBorrowCount(", 1
+    )[0]
     assert "S.maxBorrows" in api_borrow_block
     assert "S.maxBorrows" in open_detail_block
+    assert "S.devices.length" in open_detail_block
+    assert "Array.isArray(S.devices)" not in open_detail_block
     assert "/ 5 borrowed" not in app_js
+
+    # Concurrent updateMenuBorrowCount calls must coalesce with a trailing fetch
+    # (borrowCountDirty loop) rather than returning a stale pre-tap promise.
+    assert "borrowCountDirty = true" in update_count_block
+    assert "while (borrowCountDirty)" in update_count_block
+    assert "if (!borrowCountDirty)" in update_count_block
+    assert "if (borrowCountPromise) return borrowCountPromise;" not in update_count_block

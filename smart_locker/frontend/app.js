@@ -772,25 +772,37 @@ function fillMainMenu(user, sseData) {
   updateMenuBorrowCount();
 }
 
-/** @type {Promise<void>|null} In-flight device fetch promise to deduplicate concurrent calls */
+/** @type {Promise<void>|null} In-flight device fetch promise to coalesce concurrent calls */
 let borrowCountPromise = null;
+/** @type {boolean} True when another refresh was requested while a fetch was already in flight */
+let borrowCountDirty = false;
 
 /**
  * Refresh the optional N / M borrowed line on the scan-first main menu.
- * Concurrency is deduplicated so rapid tag scans never stack redundant API requests.
+ * Concurrent calls coalesce with a trailing fetch so rapid tag scans never
+ * settle on a device list fetched before the latest tap.
  * @returns {Promise<void>}
  */
 async function updateMenuBorrowCount() {
   const el = document.getElementById('menu-borrow-count');
   if (!el) return;
-  if (borrowCountPromise) return borrowCountPromise;
+  if (borrowCountPromise) {
+    borrowCountDirty = true;
+    return borrowCountPromise;
+  }
   borrowCountPromise = (async () => {
     try {
-      const devices = await apiGetDevices();
-      S.devices = devices;
-      setMenuBorrowCount(devices);
-    } catch (_) { /* leave the last count */ }
-    finally {
+      do {
+        borrowCountDirty = false;
+        try {
+          const devices = await apiGetDevices();
+          if (!borrowCountDirty) {
+            S.devices = devices;
+            setMenuBorrowCount(devices);
+          }
+        } catch (_) { /* leave the last count */ }
+      } while (borrowCountDirty);
+    } finally {
       borrowCountPromise = null;
     }
   })();
@@ -1325,7 +1337,7 @@ function openDetail(dev, mode) {
   const btn = document.getElementById('confirm-btn');
   btn.className = 'confirm-btn';
   if (mode === 'borrow') {
-    const myBorrows = Array.isArray(S.devices)
+    const myBorrows = S.devices.length
       ? S.devices.filter(d => d.borrower_name === 'You').length
       : S.borrowedCount;
     if (avail && calBlocked(dev)) {

@@ -147,6 +147,7 @@ def test_settings_non_positive_override_clamps_to_one(
     constant: str,
     raw: str,
 ) -> None:
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
     monkeypatch.setenv(env_name, raw)
     assert getattr(settings, getter)() == 1
     try:
@@ -160,6 +161,7 @@ def test_settings_non_positive_override_clamps_to_one(
 def test_settings_session_and_borrow_defaults_preserved_on_reload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
     monkeypatch.delenv("SMART_LOCKER_MAX_BORROWS", raising=False)
     monkeypatch.delenv("SMART_LOCKER_SESSION_TIMEOUT", raising=False)
     monkeypatch.delenv("SMART_LOCKER_PENDING_BIND_TTL", raising=False)

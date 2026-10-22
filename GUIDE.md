@@ -541,7 +541,9 @@ is Section 11 — this is the same information, walked through in the order it a
   default = 2 minutes). Purely a UX/security tradeoff; change it if 2 minutes feels wrong
   for how people actually use the kiosk.
 - `SMART_LOCKER_MAX_BORROWS` — how many devices one person can have checked out at once
-  before Borrow refuses further items (15 by default).
+  before Borrow refuses further items (15 by default). Existing installs: change
+  `SMART_LOCKER_MAX_BORROWS=5` to `15` in `.env` (`update.sh` preserves `.env`), then
+  restart `smart-locker`.
 - `SMART_LOCKER_API_HOST` / `SMART_LOCKER_API_PORT` — what address/port the backend listens
   on. `0.0.0.0:8000` (the default) means "every network interface, port 8000" — this is
   what lets you reach `http://<pi-address>:8000/dashboard` from another computer on the
@@ -1115,7 +1117,7 @@ All settings live in `.env` (loaded by `config/settings.py`). The Pi template
 | `SMART_LOCKER_DB_PATH` | `smart_locker.db` | SQLite path — keep on the Pi's local disk |
 | `SMART_LOCKER_READER_NAME` | `ACR1252` | Substring filter for the NFC reader name |
 | `SMART_LOCKER_SESSION_TIMEOUT` | `120` | Idle session timeout (seconds) |
-| `SMART_LOCKER_MAX_BORROWS` | `15` | Max devices a user can hold at once |
+| `SMART_LOCKER_MAX_BORROWS` | `15` | Max devices a user can hold at once (existing installs: change `SMART_LOCKER_MAX_BORROWS=5` to `15` in `.env` after `update.sh`, then restart `smart-locker`) |
 | `SMART_LOCKER_API_HOST` | `0.0.0.0` | Web server bind address |
 | `SMART_LOCKER_API_PORT` | `8000` | Web server port |
 | `SMART_LOCKER_SOURCE_EXCEL_PATH` | (empty) | Device master list on the share to import; empty disables auto-import |

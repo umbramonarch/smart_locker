@@ -360,20 +360,21 @@ def test_handover_prompt_suppressed_for_overdue_device(e2e):
 
 
 def test_handover_prompt_suppressed_at_borrow_limit(e2e):
-    """Receiver already at MAX_BORROWS: refused device_action, no prompt."""
-    from config.settings import MAX_BORROWS
+    """Receiver already at max_borrows(): refused device_action, no prompt."""
+    from config.settings import max_borrows
 
+    limit = max_borrows()
     h = e2e()
     user_a = add_user(h, CARD_A, display_name="User A")
     user_b = add_user(h, CARD_B, display_name="User B")
-    for i in range(MAX_BORROWS):
+    for i in range(limit):
         held_id = add_device(
             h, name=f"B-Unit-{i}", pm_number=f"PM-91{i:02d}",
             locker_slot=40 + i,
         )
         _mark_borrowed(h, held_id, user_b)
     device_id = add_device(
-        h, name="Handover Target", pm_number="PM-9199", locker_slot=40 + MAX_BORROWS,
+        h, name="Handover Target", pm_number="PM-9199", locker_slot=40 + limit,
         tag_uid=TAG_HANDOVER_LIMIT,
     )
     _mark_borrowed(h, device_id, user_a)
@@ -386,7 +387,7 @@ def test_handover_prompt_suppressed_at_borrow_limit(e2e):
     assert payload["action"] == "refused"
     assert payload["message"] == (
         f"Could not transfer Handover Target: "
-        f"borrow limit reached ({MAX_BORROWS}/{MAX_BORROWS})."
+        f"borrow limit reached ({limit}/{limit})."
     )
     assert payload["device_id"] == device_id
     h.assert_no_event("handover_requested", within=1.0)
