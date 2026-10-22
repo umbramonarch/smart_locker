@@ -324,6 +324,26 @@ def test_locker_service_borrows_due_and_overdue_devices_with_warning_metadata(
         == f"transferred from Calibration Borrower; {expected_overdue_warn}"
     )
 
+    explicit_dev = _create_device(db_session, 3, calibration_due=overdue_date)
+    db_session.commit()
+    explicit_borrow = LockerService.borrow_device(
+        db_session, session, explicit_dev.id, notes="field run"
+    )
+    assert explicit_borrow.success is True
+    explicit_txns = TransactionRepository.get_device_history(
+        db_session, explicit_dev.id
+    )
+    assert explicit_txns[0].notes == f"field run; {expected_overdue_warn}"
+
+    explicit_transfer = LockerService.transfer_device(
+        db_session, receiver_session, explicit_dev.id, notes="handover shift B"
+    )
+    assert explicit_transfer.success is True
+    explicit_txns = TransactionRepository.get_device_history(
+        db_session, explicit_dev.id
+    )
+    assert explicit_txns[0].notes == f"handover shift B; {expected_overdue_warn}"
+
 
 def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> None:
     """Kiosk JS and CSS allow borrowing due/overdue devices with a warning CTA."""

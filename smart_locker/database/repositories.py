@@ -583,16 +583,16 @@ class DeviceRepository:
 
     @staticmethod
     def get_all_registered_pms(session: Session) -> set[str]:
-        """Return the normalised PM numbers of all registered devices.
+        """Return the normalised PM match keys of all registered devices.
 
-        Values are stripped and casefolded to match ``find_by_pm``'s
-        case-insensitive fallback.
+        Values are normalised via ``pm_match_key`` to match ``find_by_pm``'s
+        case-insensitive fallback and inventory matching.
 
         Args:
             session: Active database session.
 
         Returns:
-            Set of ``pm_number.strip().casefold()``; empty PMs are skipped.
+            Set of ``pm_match_key(pm_number)``; empty PMs are skipped.
         """
         stmt = select(Device.pm_number)
         return {

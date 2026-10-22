@@ -161,11 +161,13 @@ class LockerService:
         cal_state = cal["calibration_state"]
         cal_warn = cal["calibration_warning"]
 
-        effective_notes = (
-            notes
-            if notes is not None
-            else (cal_warn if cal_state in ("due", "overdue") else None)
-        )
+        effective_notes = notes
+        if cal_state in ("due", "overdue") and cal_warn:
+            effective_notes = (
+                f"{effective_notes}; {cal_warn}"
+                if effective_notes
+                else cal_warn
+            )
 
         DeviceRepository.borrow(db_session, device, user.id)
         TransactionRepository.log_borrow(
@@ -428,11 +430,14 @@ class LockerService:
             else f"transferred from {original_name}"
         )
         if (
-            notes is None
-            and outcome.calibration_state in ("due", "overdue")
+            outcome.calibration_state in ("due", "overdue")
             and outcome.calibration_warning
         ):
-            borrow_notes = f"{borrow_notes}; {outcome.calibration_warning}"
+            borrow_notes = (
+                f"{borrow_notes}; {outcome.calibration_warning}"
+                if borrow_notes
+                else outcome.calibration_warning
+            )
 
         DeviceRepository.return_device(db_session, device)
         TransactionRepository.log_return(

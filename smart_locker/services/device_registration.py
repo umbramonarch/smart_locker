@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from config.settings import asset_label, max_locker_slot
 from smart_locker.database.models import Device, DeviceStatus
 from smart_locker.database.repositories import DeviceRepository
+from smart_locker.domain.identifiers import pm_match_key
 from smart_locker.sync.inventory_reader import InventoryReadError, read_inventory
 from smart_locker.sync.source_import import CatalogReadError, lookup_catalog_by_pm
 
@@ -207,7 +208,7 @@ class DeviceRegistrationService:
                 "model": r.model,
             }
             for r in sorted(rows, key=lambda r: ((r.name or "").lower(), r.pm_number))
-            if r.pm_number and r.pm_number.strip().casefold() not in registered
+            if r.pm_number and pm_match_key(r.pm_number) not in registered
         ]
 
     @staticmethod

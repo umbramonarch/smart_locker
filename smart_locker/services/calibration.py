@@ -145,10 +145,10 @@ def borrow_block_reason(
     due: date | datetime | str | None,
     today: date | None = None,
 ) -> str | None:
-    """The kiosk refusal clause when calibration blocks a borrow, else None.
+    """Compatibility shim for legacy calibration borrow checks (always None).
 
-    Calibration due or overdue no longer blocks a borrow or handover. Kept for
-    backwards compatibility; always returns None.
+    Calibration due or overdue no longer refuses a borrow or handover; warnings
+    are emitted via ``calibration_warning_message`` instead.
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
