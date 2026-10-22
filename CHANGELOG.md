@@ -8,7 +8,7 @@ Work on `main` after the `v0.2.0` tag. Merging to `main` is not a release; the n
 
 ### Added
 
-- Calibration gate: on the due date and after, a unit cannot start a new loan — borrow and handover are refused and the refusal says why; return always works. Before the due date the kiosk card and dashboard cells show a due-soon badge (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14). Device feeds carry `calibration_state`/`calibration_days_left`.
+- Calibration due-date warnings and badges: before the due date, the kiosk card and dashboard cells show a due-soon badge (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14); on the due date and after, borrow and handover proceed with a calibration warning (`calibration_warning` and `calibration_state` in API/SSE payloads and `TransactionLog.notes`), while return always works. Device feeds carry `calibration_state`, `calibration_days_left`, and `calibration_warning`.
 - Locker slots are shared: several devices may sit in the same slot, and an occupied slot stays selectable on the Register Device / change-slot pickers. Existing databases keep their rows — `scripts/migrate_db.py` rebuilds the old unique slot index as non-unique.
 - On-screen keyboard on the kiosk for text fields (register search, admin name, bind search). `keyboard.js`; kiosk inputs use `inputmode="none"`.
 - Admin **Stop system** closes Chromium then stops `smart-locker` via sudoers (`systemctl stop`), leaving the Pi powered on. `/api/admin/exit-kiosk` is kept as an alias for cached pages.
@@ -28,6 +28,7 @@ Work on `main` after the `v0.2.0` tag. Merging to `main` is not a release; the n
 
 ### Changed
 
+- Devices with calibration due today or overdue can now be borrowed and transferred with a prominent calibration warning (`calibration_warning` and `calibration_state` in API/SSE payloads and `TransactionLog.notes`) instead of being blocked.
 - Split the monolithic API router into focused domain route modules (`smart_locker/api/kiosk_routes.py`, `admin_routes.py`, `dashboard_routes.py`, `system_routes.py`, `schemas.py`, `deps.py`) and extracted pure identifier/date helpers into `smart_locker/domain/` (`identifiers.py`, `dates.py`) while preserving `smart_locker.api.routes` and `smart_locker.sync.source_import` re-exports.
 - Centralized runtime configuration getters in `config/settings.py` that read `os.environ` at call time across `LockerService`, `SessionManager`, `PendingTagBind`, slot-request schemas, and `GET /api/config`; on the appliance, `os.environ` is populated once at import by `load_dotenv()`, so edits to `.env` still require a `smart-locker` service restart to take effect.
 

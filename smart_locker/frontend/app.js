@@ -224,8 +224,19 @@ async function apiBorrow(device_id) {
         message: `Could not borrow ${d?.name ?? 'Device'}: borrow limit reached (${held}/${S.maxBorrows}).`,
       };
     }
+    const calS = d ? calState(d) : null;
+    const calW = d ? calWarningText(d) : null;
     if (d) { d.status = 'borrowed'; d.borrower_name = 'You'; }
-    return { success: true, message: `${d?.name ?? 'Device'} borrowed.` };
+    return {
+      success: true,
+      message: `${d?.name ?? 'Device'} borrowed.`,
+      device_id: d?.id ?? device_id,
+      device_name: d?.name ?? 'Device',
+      pm_number: d?.pm_number ?? null,
+      locker_slot: d?.locker_slot ?? null,
+      calibration_state: calS,
+      calibration_warning: calW,
+    };
   }
   const res = await fetch(`/api/devices/${device_id}/borrow`, { method: 'POST' });
   return await res.json();
@@ -962,7 +973,7 @@ function safeKioskImagePath(raw) {
 }
 
 /* ============================================================
-   CALIBRATION STATE — badge before the due date; borrow blocked on/after it
+   CALIBRATION STATE — badge and warning when due/overdue (borrow allowed)
 ============================================================ */
 /**
  * Days until a device's calibration date (negative when overdue), or null
@@ -1000,13 +1011,39 @@ function calState(dev) {
 }
 
 /**
- * Whether calibration blocks a borrow of this device (due date reached).
+ * Whether calibration blocks a borrow of this device (always false: due/overdue
+ * devices now warn instead of blocking loans).
  * @param {Object} dev - Device record.
  * @returns {boolean}
  */
 function calBlocked(dev) {
+  return false;
+}
+
+/**
+ * Human-readable calibration warning/note for a device, or null when ok/unset.
+ * Trusts the API's calibration_warning; falls back to computing from the due date.
+ * @param {Object} dev - Device record.
+ * @returns {string|null}
+ */
+function calWarningText(dev) {
+  if (!dev) return null;
+  if (typeof dev.calibration_warning === 'string' && dev.calibration_warning) {
+    return dev.calibration_warning;
+  }
   const state = calState(dev);
-  return state === 'due' || state === 'overdue';
+  const n = calDaysLeft(dev);
+  const dueStr = dev.calibration_due ? String(dev.calibration_due).slice(0, 10) : '';
+  if (state === 'overdue' && n !== null) {
+    return `Warning: Calibration is overdue by ${-n} day(s) (due ${dueStr}).`;
+  }
+  if (state === 'due') {
+    return `Warning: Calibration is due today (${dueStr}).`;
+  }
+  if (state === 'due_soon' && n !== null) {
+    return `Note: Calibration is due in ${n} day(s) (${dueStr}).`;
+  }
+  return null;
 }
 
 /**
@@ -1296,9 +1333,9 @@ function openDetail(dev, mode) {
                  : '';
     calEl.textContent = dev.calibration_due + (suffix ? ` (${suffix})` : '');
     calEl.className = `meta-value cal-${calS}`;
-    calRow.classList.remove('hidden');
+    calRow.className = `detail-meta-row cal-row-${calS}`;
   } else {
-    calRow.classList.add('hidden');
+    calRow.className = 'detail-meta-row hidden';
   }
   document.getElementById('detail-desc').textContent    =
     dev.description || 'No description available.';
@@ -1340,15 +1377,16 @@ function openDetail(dev, mode) {
     const myBorrows = S.devices.length
       ? S.devices.filter(d => d.borrower_name === 'You').length
       : S.borrowedCount;
-    if (avail && calBlocked(dev)) {
-      btn.textContent = calState(dev) === 'due' ? 'Calibration Due' : 'Calibration Overdue';
-      btn.classList.add('disabled');
-    } else if (avail && myBorrows >= S.maxBorrows) {
+    if (avail && myBorrows >= S.maxBorrows) {
       btn.textContent = `Borrow Limit (${myBorrows}/${S.maxBorrows})`;
       btn.classList.add('disabled');
     } else if (avail) {
-      btn.textContent = 'Confirm Borrow';
+      const warnCal = calS === 'due' || calS === 'overdue';
+      btn.textContent = warnCal
+        ? 'Confirm Borrow (Calibration Warning)'
+        : 'Confirm Borrow';
       btn.classList.add('do-borrow');
+      if (warnCal) btn.classList.add('cal-warn');
     }
     else if (maint) { btn.textContent = 'Under Maintenance'; btn.classList.add('disabled'); }
     else            { btn.textContent = 'Already Borrowed';  btn.classList.add('disabled'); }
@@ -1403,7 +1441,10 @@ async function confirmAction() {
   if (wasReturn && result.success) {
     showSlotOverlay(dev.name, dev.locker_slot);
   } else {
-    showToast(result.message, result.success ? 'success' : 'error');
+    const msg = (!wasReturn && result.success && result.calibration_warning)
+      ? `${result.message} ${result.calibration_warning}`
+      : result.message;
+    showToast(msg, result.success ? 'success' : 'error');
   }
 
   if (S.mode === 'borrow') openBorrow();
@@ -1504,7 +1545,11 @@ function openHandover(data) {
   S.handoverDeviceId = data.device_id;
   const msgEl = document.getElementById('handover-msg');
   if (msgEl) {
-    msgEl.textContent = data.device_name + ' is currently assigned to ' + data.current_holder_name + '. Transfer responsibility to ' + data.user_name + '?';
+    let msg = data.device_name + ' is currently assigned to ' + data.current_holder_name + '. Transfer responsibility to ' + data.user_name + '?';
+    if (data.calibration_warning) {
+      msg += ' ' + data.calibration_warning;
+    }
+    msgEl.textContent = msg;
   }
   // Remember where the handover was opened from, but do not overwrite
   // S.prevScreen — that already tracks the grid behind device-detail.
@@ -1566,7 +1611,10 @@ async function acceptHandover() {
   if (deviceId == null || !from) return;
   const result = await apiTransfer(deviceId);
   if (result && result.success) {
-    showToast(result.message, 'success');
+    const msg = result.calibration_warning
+      ? `${result.message} ${result.calibration_warning}`
+      : result.message;
+    showToast(msg, 'success');
     closeHandover();
     if (from === 'borrow') {
       await openBorrow();
@@ -3499,7 +3547,7 @@ document.querySelectorAll('.back-btn').forEach(btn =>
 );
 
 document.getElementById('detail-close').addEventListener('click',  () => { closeDetail();      });
-document.getElementById('confirm-btn').addEventListener('click',   () => { const b = document.getElementById('confirm-btn'); confirmAction(); });
+document.getElementById('confirm-btn').addEventListener('click',   () => { confirmAction();    });
 document.getElementById('stay-btn').addEventListener('click',      () => { dismissInactivity(); });
 document.getElementById('overlay-slot').addEventListener('click',  () => { dismissSlotOverlay(); });
 document.getElementById('handover-accept').addEventListener('click', () => { acceptHandover(); });
@@ -3747,7 +3795,10 @@ function connectSSE() {
     if (data.success && data.action === 'return') {
       showSlotOverlay(data.device_name, data.locker_slot);
     } else {
-      showToast(data.message || '', data.success ? 'success' : 'error');
+      const msg = (data.success && data.calibration_warning)
+        ? `${data.message || ''} ${data.calibration_warning}`.trim()
+        : (data.message || '');
+      showToast(msg, data.success ? 'success' : 'error');
     }
     if (S.user) refreshAfterDeviceAction(data);
   });

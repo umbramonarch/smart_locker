@@ -1294,15 +1294,16 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,
 `serial_number`, `manufacturer`, `model`, `locker_slot`, `description`,
 `image_path`, `calibration_due`, `calibration_state` (`ok` | `due_soon` | `due` |
-`overdue` | null), `calibration_days_left`, `status`, `borrower_name`, `has_tag`
+`overdue` | null), `calibration_days_left`, `calibration_warning`, `status`, `borrower_name`, `has_tag`
 (bool — no HMAC digest). Device-tag HMAC is never on this payload, the public
 dashboard, or Excel export (export uses Tagged Yes/No). `GET /api/dashboard/devices`
 and `GET /api/dashboard/inventory` carry the same calibration fields.
 
-**Calibration gate:** before the due date the unit shows a badge and borrows
-normally (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14, sets the window).
-On the due date and after, borrow — including a handover — is refused with the
-reason on the refusal message; return always works.
+**Calibration warning:** before the due date the unit shows a due-soon badge and
+borrows normally (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14, sets the window).
+On the due date and after, borrow and handover remain allowed with a prominent
+`calibration_warning` in the UI, API/SSE payloads, and `TransactionLog.notes`;
+return always works.
 
 **The NFC → browser bridge:** the background NFC listener detects a tap and puts an event on
 a queue; `GET /api/events` streams it to the kiosk browser (loopback only), which then runs
@@ -1319,9 +1320,9 @@ The raw UID is never stored or logged. `devices.barcode` is an unused leftover c
 (not imported, not exported, not on the API).
 
 **Flow:** tap work card → tap the sticker (or pick on screen). Auto-intent: available →
-borrow; borrowed by you → return; borrowed by someone else → fail for a normal user, or
-admin return-on-behalf; maintenance or a reached calibration date → fail. The session
-stays open. A **work-card** tap
+borrow (with a calibration warning when due today or overdue); borrowed by you → return;
+borrowed by someone else → handover prompt (or admin return-on-behalf); maintenance → fail.
+The session stays open. A **work-card** tap
 still logs out; a device tag does not. An unknown UID while logged in stays logged in.
 
 **Register Device** (hidden admin panel): pick the unit (or enter **PM**), pick a **slot** — an occupied one is fine — tap the
@@ -1335,7 +1336,7 @@ There is no USB barcode scanner and no `GET /api/devices/barcode/{barcode}`.
 
 ## 16. Future improvements
 
-- **Calibration-due notifications** — dates gate borrow and badge the kiosk card and dashboard cells; a proactive reminder system is not.
+- **Calibration-due notifications** — dates warn on borrow/handover and badge the kiosk card and dashboard cells; a proactive reminder system is not.
 - **Full admin web panel** — edit users/devices from the browser (today: dashboard owner edit + the 5-tap overlay for users/logs/NFC, + the kiosk's hidden admin panel).
 - **MIFARE sector reading** — APDU commands exist in `nfc/apdu.py` but aren't wired in.
 - **Multi-reader support** — currently the first matching reader is used.

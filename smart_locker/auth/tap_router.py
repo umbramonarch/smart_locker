@@ -164,6 +164,8 @@ def _device_action(
     message: str,
     borrowed_count: int | None = None,
     max_borrows_limit: int | None = None,
+    calibration_state: str | None = None,
+    calibration_warning: str | None = None,
 ) -> TapResult:
     """SSE ``device_action`` payload. Includes ``locker_slot`` for the slot overlay."""
     payload: dict[str, Any] = {
@@ -173,7 +175,11 @@ def _device_action(
         "device_id": device.id,
         "device_name": device.name,
         "locker_slot": device.locker_slot,
+        "pm_number": device.pm_number,
     }
+    if action == "borrow":
+        payload["calibration_state"] = calibration_state
+        payload["calibration_warning"] = calibration_warning
     if borrowed_count is not None:
         payload["borrowed_count"] = borrowed_count
     if max_borrows_limit is not None:
@@ -325,6 +331,8 @@ def _auto_intent(
                 db_session, user_session.user.id
             ),
             max_borrows_limit=max_borrows(),
+            calibration_state=outcome.calibration_state,
+            calibration_warning=outcome.calibration_warning,
         )
 
     if device.status == DeviceStatus.BORROWED:
@@ -345,7 +353,7 @@ def _auto_intent(
 
         # Another user holds the device; offer a handover instead of failing —
         # but only when the transfer could actually succeed (the service owns
-        # the refusal ladder: calibration block, borrow limit, …).
+        # the refusal ladder: borrow limit, session state, …).
         current_holder = device.current_borrower
         current_holder_name = current_holder.display_name if current_holder else "someone"
         check = LockerService.check_transfer(db_session, user_session, device)
@@ -373,6 +381,8 @@ def _auto_intent(
                 "current_holder_name": current_holder_name,
                 "user_id": user.id,
                 "user_name": user.display_name,
+                "calibration_state": check.calibration_state,
+                "calibration_warning": check.calibration_warning,
             },
             cli_message=f"{name} is held by {current_holder_name}. Transfer to {user.display_name}?",
         )

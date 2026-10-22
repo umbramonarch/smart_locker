@@ -208,6 +208,8 @@ def test_tap_on_other_users_device_requests_handover_then_transfer(e2e):
     assert payload["current_holder_name"] == "User A"
     assert payload["user_id"] == user_b
     assert payload["user_name"] == "User B"
+    assert payload["calibration_state"] is None
+    assert payload["calibration_warning"] is None
 
     # The kiosk confirms the handover via the transfer endpoint (B's session).
     resp = h.client.post(f"/api/devices/{device_id}/transfer")
@@ -215,6 +217,8 @@ def test_tap_on_other_users_device_requests_handover_then_transfer(e2e):
     assert resp.json() == {
         "success": True,
         "message": "Analyzer transferred to you.",
+        "calibration_state": None,
+        "calibration_warning": None,
     }
 
     device = get_device(h, device_id)
@@ -292,12 +296,12 @@ def test_session_tap_on_maintenance_tag_reports_borrow_failure(e2e):
     assert h.client.get("/api/session").json()["active"] is True
 
 
-def test_session_tap_on_cal_due_tag_reports_borrow_failure(e2e):
-    """Calibration due today blocks the loan: refused device_action, name why."""
+def test_session_tap_on_cal_due_tag_borrows_with_warning(e2e):
+    """Calibration due today borrows with a warning in SSE and audit notes."""
     from datetime import date
 
     h = e2e()
-    add_user(h, CARD_USER, display_name="Borrower C")
+    user_id = add_user(h, CARD_USER, display_name="Borrower C")
     device_id = add_device(
         h, name="Old Meter", pm_number="PM-9008", locker_slot=28,
         tag_uid=TAG_CAL_DUE, calibration_due=date.today(),
@@ -307,28 +311,32 @@ def test_session_tap_on_cal_due_tag_reports_borrow_failure(e2e):
     h.tap(TAG_CAL_DUE)
 
     payload = h.wait_event("device_action")
-    assert payload["success"] is False
-    assert payload["action"] == "refused"
-    assert payload["message"] == (
-        "Could not borrow Old Meter: calibration due today."
-    )
+    assert payload["success"] is True
+    assert payload["action"] == "borrow"
+    assert payload["message"] == "Old Meter borrowed."
     assert payload["device_id"] == device_id
+    assert payload["pm_number"] == "PM-9008"
+    assert payload["calibration_state"] == "due"
+    assert "Warning: Calibration is due today" in payload["calibration_warning"]
 
     device = get_device(h, device_id)
-    assert device.status == DeviceStatus.AVAILABLE
-    assert _device_txns(h, device_id) == []
+    assert device.status == DeviceStatus.BORROWED
+    assert device.current_borrower_id == user_id
+    txns = _device_txns(h, device_id)
+    assert len(txns) == 1
+    assert txns[0]["type"] == TransactionType.BORROW
+    assert "Warning: Calibration is due today" in (txns[0]["notes"] or "")
 
-    # The refused borrow leaves the kiosk session open for the next try.
     assert h.client.get("/api/session").json()["active"] is True
 
 
-def test_handover_prompt_suppressed_for_overdue_device(e2e):
-    """B taps A's overdue unit: refused device_action, no handover prompt."""
+def test_handover_prompt_emitted_for_overdue_device(e2e):
+    """B taps A's overdue unit: handover prompt carries calibration warning."""
     from datetime import date, timedelta
 
     h = e2e()
     user_a = add_user(h, CARD_A, display_name="User A")
-    add_user(h, CARD_B, display_name="User B")
+    user_b = add_user(h, CARD_B, display_name="User B")
     due = date.today() - timedelta(days=1)
     device_id = add_device(
         h, name="Overdue Meter", pm_number="PM-9009", locker_slot=29,
@@ -339,23 +347,15 @@ def test_handover_prompt_suppressed_for_overdue_device(e2e):
     _login(h, CARD_B)
     h.tap(TAG_HANDOVER_CAL)
 
-    payload = h.wait_event("device_action")
-    assert payload["success"] is False
-    assert payload["action"] == "refused"
-    assert payload["message"] == (
-        f"Could not transfer Overdue Meter: "
-        f"calibration overdue (due {due.isoformat()})."
-    )
+    payload = h.wait_event("handover_requested")
+    expected_warn = f"Warning: Calibration is overdue by 1 day(s) (due {due.isoformat()})."
     assert payload["device_id"] == device_id
     assert payload["device_name"] == "Overdue Meter"
-    assert payload["locker_slot"] == 29
-    h.assert_no_event("handover_requested", within=1.0)
+    assert payload["current_holder_id"] == user_a
+    assert payload["user_id"] == user_b
+    assert payload["calibration_state"] == "overdue"
+    assert payload["calibration_warning"] == expected_warn
 
-    # The refused handover changed nothing: A still holds the unit.
-    device = get_device(h, device_id)
-    assert device.status == DeviceStatus.BORROWED
-    assert device.current_borrower_id == user_a
-    assert _device_txns(h, device_id) == []
     assert h.client.get("/api/session").json()["active"] is True
 
 
@@ -439,8 +439,8 @@ def test_shared_slot_devices_borrow_independently(e2e):
 
 
 def test_idle_tap_on_overdue_borrowed_tag_returns_unattended(e2e):
-    """A due/overdue unit cannot start a loan, but an idle sticker tap still
-    returns it — returns are never blocked by the calibration gate."""
+    """An overdue borrowed unit returns via an idle sticker tap — returns are
+    never blocked by calibration state."""
     from datetime import date, timedelta
     h = e2e()
     user_id = add_user(h, CARD_USER, display_name="Overdue Holder")

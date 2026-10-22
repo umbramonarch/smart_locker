@@ -28,6 +28,7 @@ from smart_locker.api.app_context import (
     pending_state_lock,
 )
 from smart_locker.api.deps import (
+    _device_payload,
     _end_kiosk_session,
     _kiosk_display_snapshot,
     _pending_nfc_conflict,
@@ -42,10 +43,12 @@ from smart_locker.api.schemas import (
     UserRenameBody,
     UserRoleBody,
 )
-from smart_locker.database.models import DeviceStatus
 from smart_locker.database.repositories import DeviceRepository, TransactionRepository
 from smart_locker.domain.identifiers import pm_match_key
-from smart_locker.services.calibration import calibration_fields
+from smart_locker.services.calibration import (
+    calibration_fields,
+    calibration_snapshot,
+)
 from smart_locker.services.device_registration import InvalidSlot, set_locker_slot
 from smart_locker.services.owner_edit import (
     CatalogUnavailable,
@@ -109,11 +112,8 @@ def dashboard_inventory(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         rows = read_inventory(SOURCE_EXCEL_PATH)
     except InventoryReadError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
-    locker_keys = {
-        pm_match_key(d.pm_number)
-        for d in DeviceRepository.list_all(db)
-        if d.pm_number
-    }
+    locker_keys = DeviceRepository.get_all_registered_pms(db)
+    today, warn_days = calibration_snapshot()
     return [
         {
             "pm_number": r.pm_number,
@@ -123,7 +123,9 @@ def dashboard_inventory(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "serial_number": r.serial_number,
             "location": r.location,
             "calibration_due": r.calibration_due,
-            **calibration_fields(r.calibration_due),
+            **calibration_fields(
+                r.calibration_due, today=today, warn_days=warn_days
+            ),
             "in_locker": pm_match_key(r.pm_number) in locker_keys,
         }
         for r in rows
@@ -150,32 +152,16 @@ def dashboard_devices(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
                     still excluded.
     """
     devices = DeviceRepository.list_for_dashboard(db)
-
-    result = []
-    for d in devices:
-        # Resolve borrower display name from the relationship
-        borrower_name = None
-        if d.status == DeviceStatus.BORROWED and d.current_borrower is not None:
-            borrower_name = d.current_borrower.display_name
-
-        result.append({
-            "id": d.id,
-            "pm_number": d.pm_number,
-            "name": d.name,
-            "device_type": d.device_type,
-            "manufacturer": d.manufacturer,
-            "model": d.model,
-            "serial_number": d.serial_number,
-            "locker_slot": d.locker_slot,
-            "status": d.status.value,
-            "borrower_name": borrower_name,
-            "calibration_due": d.calibration_due.isoformat() if d.calibration_due else None,
-            **calibration_fields(d.calibration_due),
-            "description": d.description,
-            "has_tag": d.tag_hmac is not None,
-        })
-
-    return result
+    today, warn_days = calibration_snapshot()
+    return [
+        _device_payload(
+            d,
+            include_image_path=False,
+            today=today,
+            warn_days=warn_days,
+        )
+        for d in devices
+    ]
 
 
 @router.post("/api/dashboard/devices/{device_id}/slot")

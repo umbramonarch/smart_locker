@@ -38,6 +38,7 @@ from smart_locker.api.deps import (
 from smart_locker.api.schemas import KioskDisplayBody, RegisterRequest
 from smart_locker.auth.session_manager import UserSession
 from smart_locker.database.repositories import DeviceRepository, RegistrantRepository
+from smart_locker.services.calibration import calibration_snapshot
 from smart_locker.services.locker_service import LockerService
 from smart_locker.services.user_service import UserService
 
@@ -186,7 +187,13 @@ def list_devices(
     """
     devices = DeviceRepository.list_kiosk_feed(db)
     current_user_id = user_session.user.id
-    return [_device_payload(d, current_user_id=current_user_id) for d in devices]
+    today, warn_days = calibration_snapshot()
+    return [
+        _device_payload(
+            d, current_user_id=current_user_id, today=today, warn_days=warn_days
+        )
+        for d in devices
+    ]
 
 
 @router.post("/api/devices/{device_id}/borrow")
@@ -206,15 +213,26 @@ def borrow_device(
         user_session: The active session (injected by ``require_session``).
 
     Returns:
-        dict: ``{"success": bool, "message": str}``.
+        dict: ``{"success": True, "message": str, "device_id": int,
+        "device_name": str, "pm_number": str | None, "locker_slot": int | None,
+        "calibration_state": str | None, "calibration_warning": str | None}``
+        on success, or ``{"success": False, "message": str}`` on refusal.
     """
-    device = DeviceRepository.find_by_id(db, device_id)
+    outcome = LockerService.borrow_device(db, user_session, device_id)
+    device = outcome.device or DeviceRepository.find_by_id(db, device_id)
     device_name = device.name if device else f"Device {device_id}"
 
-    outcome = LockerService.borrow_device(db, user_session, device_id)
-
     if outcome:
-        return {"success": True, "message": f"{device_name} borrowed."}
+        return {
+            "success": True,
+            "message": f"{device_name} borrowed.",
+            "device_id": device.id if device else device_id,
+            "device_name": device_name,
+            "pm_number": device.pm_number if device else None,
+            "locker_slot": device.locker_slot if device else None,
+            "calibration_state": outcome.calibration_state,
+            "calibration_warning": outcome.calibration_warning,
+        }
     refusal = f"Could not borrow {device_name}"
     if outcome.reason:
         refusal += f": {outcome.reason}"
@@ -269,15 +287,21 @@ def transfer_device(
         user_session: The active session (injected by ``require_session``).
 
     Returns:
-        dict: ``{"success": bool, "message": str}``.
+        dict: ``{"success": True, "message": str,
+        "calibration_state": str | None, "calibration_warning": str | None}``
+        on success, or ``{"success": False, "message": str}`` on refusal.
     """
-    device = DeviceRepository.find_by_id(db, device_id)
+    outcome = LockerService.transfer_device(db, user_session, device_id)
+    device = outcome.device or DeviceRepository.find_by_id(db, device_id)
     device_name = device.name if device else f"Device {device_id}"
 
-    outcome = LockerService.transfer_device(db, user_session, device_id)
-
     if outcome:
-        return {"success": True, "message": f"{device_name} transferred to you."}
+        return {
+            "success": True,
+            "message": f"{device_name} transferred to you.",
+            "calibration_state": outcome.calibration_state,
+            "calibration_warning": outcome.calibration_warning,
+        }
     refusal = f"Could not transfer {device_name}"
     if outcome.reason:
         refusal += f": {outcome.reason}"

@@ -189,8 +189,8 @@ def in_locker_token() -> str:
 def calibration_warn_days() -> int:
     """Days before the calibration date that the due-soon badge appears.
 
-    Borrow is refused on the due date itself regardless of this window.
-    Read on each call so tests can setenv.
+    On the due date and after, borrow and handover emit a calibration warning
+    regardless of this window. Read on each call so tests can setenv.
 
     Returns:
         ``SMART_LOCKER_CALIBRATION_WARN_DAYS`` clamped at 0, or 14.

@@ -42,6 +42,7 @@ from smart_locker.auth.session_manager import UserSession
 from smart_locker.database.models import UserRole
 from smart_locker.database.repositories import DeviceRepository
 from smart_locker.services.appliance import ApplianceError, ApplianceUnavailable
+from smart_locker.services.calibration import calibration_snapshot
 from smart_locker.services.device_registration import (
     AlreadyRegistered,
     CatalogUnavailable as DeviceCatalogUnavailable,
@@ -109,7 +110,11 @@ def list_admin_devices(
         HTTPException: 403 if not admin.
     """
     _require_admin(user_session)
-    return [_device_payload(d) for d in DeviceRepository.list_all(db)]
+    today, warn_days = calibration_snapshot()
+    return [
+        _device_payload(d, today=today, warn_days=warn_days)
+        for d in DeviceRepository.list_all(db)
+    ]
 
 
 @router.get("/api/admin/devices/registerable")

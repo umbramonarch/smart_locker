@@ -241,7 +241,7 @@
     "/api/devices/{device_id}/borrow": {
       "post": {
         "summary": "Borrow Device",
-        "description": "Borrow a device by ID.\n\nDelegates to ``LockerService.borrow_device`` which enforces the per-user\nborrow limit and device availability constraints.\n\nArgs:\n    device_id: Primary key of the device to borrow.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": bool, \"message\": str}``.",
+        "description": "Borrow a device by ID.\n\nDelegates to ``LockerService.borrow_device`` which enforces the per-user\nborrow limit and device availability constraints.\n\nArgs:\n    device_id: Primary key of the device to borrow.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str, \"device_id\": int,\n    \"device_name\": str, \"pm_number\": str | None, \"locker_slot\": int | None,\n    \"calibration_state\": str | None, \"calibration_warning\": str | None}``\n    on success, or ``{\"success\": False, \"message\": str}`` on refusal.",
         "operationId": "borrow_device_api_devices__device_id__borrow_post",
         "parameters": [
           {
@@ -325,7 +325,7 @@
     "/api/devices/{device_id}/transfer": {
       "post": {
         "summary": "Transfer Device",
-        "description": "Transfer responsibility for a borrowed device to the current user.\n\nDelegates to ``LockerService.transfer_device`` which records a return for\nthe original borrower, a borrow for the new user, and triggers the Excel\nLocation write-back. The device stays borrowed; only the current holder\nchanges.\n\nArgs:\n    device_id: Primary key of the device to transfer.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": bool, \"message\": str}``.",
+        "description": "Transfer responsibility for a borrowed device to the current user.\n\nDelegates to ``LockerService.transfer_device`` which records a return for\nthe original borrower, a borrow for the new user, and triggers the Excel\nLocation write-back. The device stays borrowed; only the current holder\nchanges.\n\nArgs:\n    device_id: Primary key of the device to transfer.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str,\n    \"calibration_state\": str | None, \"calibration_warning\": str | None}``\n    on success, or ``{\"success\": False, \"message\": str}`` on refusal.",
         "operationId": "transfer_device_api_devices__device_id__transfer_post",
         "parameters": [
           {
