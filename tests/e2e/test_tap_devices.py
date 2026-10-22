@@ -100,6 +100,8 @@ def test_session_tap_on_available_tag_borrows_device(e2e):
     assert payload["device_id"] == device_id
     assert payload["device_name"] == "Scope"
     assert payload["locker_slot"] == 22
+    assert payload["borrowed_count"] == 1
+    assert payload["max_borrows"] == 15
 
     device = get_device(h, device_id)
     assert device.status == DeviceStatus.BORROWED
@@ -136,6 +138,8 @@ def test_session_tap_on_own_borrowed_tag_returns_device(e2e):
     assert returned["message"] == "Camera returned."
     assert returned["device_id"] == device_id
     assert returned["locker_slot"] == 23
+    assert returned["borrowed_count"] == 0
+    assert returned["max_borrows"] == 15
 
     device = get_device(h, device_id)
     assert device.status == DeviceStatus.AVAILABLE
@@ -356,20 +360,21 @@ def test_handover_prompt_suppressed_for_overdue_device(e2e):
 
 
 def test_handover_prompt_suppressed_at_borrow_limit(e2e):
-    """Receiver already at MAX_BORROWS: refused device_action, no prompt."""
-    from config.settings import MAX_BORROWS
+    """Receiver already at max_borrows(): refused device_action, no prompt."""
+    from config.settings import max_borrows
 
+    limit = max_borrows()
     h = e2e()
     user_a = add_user(h, CARD_A, display_name="User A")
     user_b = add_user(h, CARD_B, display_name="User B")
-    for i in range(MAX_BORROWS):
+    for i in range(limit):
         held_id = add_device(
             h, name=f"B-Unit-{i}", pm_number=f"PM-91{i:02d}",
             locker_slot=40 + i,
         )
         _mark_borrowed(h, held_id, user_b)
     device_id = add_device(
-        h, name="Handover Target", pm_number="PM-9105", locker_slot=45,
+        h, name="Handover Target", pm_number="PM-9199", locker_slot=40 + limit,
         tag_uid=TAG_HANDOVER_LIMIT,
     )
     _mark_borrowed(h, device_id, user_a)
@@ -382,7 +387,7 @@ def test_handover_prompt_suppressed_at_borrow_limit(e2e):
     assert payload["action"] == "refused"
     assert payload["message"] == (
         f"Could not transfer Handover Target: "
-        f"borrow limit reached ({MAX_BORROWS}/{MAX_BORROWS})."
+        f"borrow limit reached ({limit}/{limit})."
     )
     assert payload["device_id"] == device_id
     h.assert_no_event("handover_requested", within=1.0)

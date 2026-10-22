@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from config.settings import MAX_BORROWS
+from config.settings import max_borrows
 from smart_locker.database.models import DeviceStatus, TransactionType
 from smart_locker.database.repositories import (
     DeviceRepository,
@@ -291,12 +291,13 @@ class TestCalibrationPayload:
         self, client, mock_context, test_user, db_session
     ):
         """While reasons exist, the limit refusal says why too."""
-        for i in range(MAX_BORROWS):
+        limit = max_borrows()
+        for i in range(limit):
             d = _mk_device(
                 db_session, pm=f"PM-3{i:02d}", slot=30 + i, name=f"Held {i}"
             )
             DeviceRepository.borrow(db_session, d, test_user.id)
-        device = _mk_device(db_session, pm="PM-399", slot=47, name="OneTooMany")
+        device = _mk_device(db_session, pm="PM-399", slot=30 + limit, name="OneTooMany")
         db_session.commit()
 
         mock_context.session_mgr.start_session(test_user)
@@ -305,7 +306,7 @@ class TestCalibrationPayload:
             "success": False,
             "message": (
                 f"Could not borrow OneTooMany: "
-                f"borrow limit reached ({MAX_BORROWS}/{MAX_BORROWS})."
+                f"borrow limit reached ({limit}/{limit})."
             ),
         }
 

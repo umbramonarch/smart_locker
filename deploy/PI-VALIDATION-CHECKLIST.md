@@ -47,7 +47,7 @@ table at the end.
 - [ ] Chromium launches fullscreen on the Riverdi display; no cursor, no chrome.
 - [ ] `<html>` has class `lite` (the launcher forces `?lite`) — confirm via remote DevTools or by the flat UI.
 - [ ] Idle screen animation is smooth (no visible stutter) for ≥60 s.
-- [ ] After login, main menu is scan-first. **Locker** opens the in/out availability overlay; cards and device detail show the **PM number**; screen-pick **Confirm Borrow** still works for untagged units.
+- [ ] After login, main menu is scan-first and shows `0 / 15 borrowed` (on upgraded appliances, confirm `SMART_LOCKER_MAX_BORROWS=15` in `.env`). **Locker** opens the in/out availability overlay; cards and device detail show the **PM number**; screen-pick **Confirm Borrow** still works for untagged units.
 - [ ] Locker overlay scroll is smooth; screen transitions do not drop frames.
 - [ ] Touch targets respond on the first tap; no ghost/double taps.
 - [ ] Focus each kiosk text field (register search, admin name,

@@ -535,6 +535,7 @@ class DeviceRepository:
         """
         stmt = (
             select(Device)
+            .options(selectinload(Device.current_borrower))
             .where(
                 Device.locker_slot.is_not(None),
                 or_(
@@ -556,7 +557,11 @@ class DeviceRepository:
         Returns:
             List of all Device objects.
         """
-        stmt = select(Device).order_by(Device.name)
+        stmt = (
+            select(Device)
+            .options(selectinload(Device.current_borrower))
+            .order_by(Device.name)
+        )
         return list(session.execute(stmt).scalars().all())
 
     @staticmethod
@@ -569,7 +574,11 @@ class DeviceRepository:
         Returns:
             Devices ordered by locker slot then name.
         """
-        stmt = select(Device).order_by(Device.locker_slot, Device.name)
+        stmt = (
+            select(Device)
+            .options(selectinload(Device.current_borrower))
+            .order_by(Device.locker_slot, Device.name)
+        )
         return list(session.execute(stmt).scalars().all())
 
     @staticmethod

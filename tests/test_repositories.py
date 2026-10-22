@@ -8,6 +8,8 @@ Notes: Run with: python -m pytest tests/test_repositories.py -v
 
 from datetime import datetime, timedelta
 
+from sqlalchemy import event
+
 from smart_locker.database import engine as engine_module
 from smart_locker.database.repositories import (
     DeviceRepository,
@@ -109,6 +111,43 @@ class TestDeviceRepositoryQueries:
         _device(db_session, "PM-A", slot=1, name="Alpha")
         names = [d.name for d in DeviceRepository.list_for_dashboard(db_session)]
         assert names == ["Alpha", "Beta", "Zeta"]
+
+    def test_device_list_queries_eager_load_current_borrower_without_n_plus_1(
+        self, db_session
+    ):
+        users = [_user(db_session, f"Borrower-{i}") for i in range(3)]
+        for i in range(15):
+            dev = _device(db_session, f"PM-{i + 1:03d}", slot=i + 1, name=f"Dev-{i + 1:02d}")
+            DeviceRepository.bind_tag(db_session, dev, f"tag-hmac-{i + 1:03d}")
+            DeviceRepository.borrow(db_session, dev, users[i % len(users)].id)
+        db_session.flush()
+
+        for query_fn in (
+            DeviceRepository.list_kiosk_feed,
+            DeviceRepository.list_for_dashboard,
+            DeviceRepository.list_all,
+        ):
+            db_session.expire_all()
+            statements: list[str] = []
+
+            def _on_execute(_conn, _cursor, statement, _params, _context, _many):
+                statements.append(statement)
+
+            event.listen(db_session.bind, "before_cursor_execute", _on_execute)
+            try:
+                rows = query_fn(db_session)
+                borrower_names = [
+                    d.current_borrower.display_name
+                    for d in rows
+                    if d.current_borrower
+                ]
+            finally:
+                event.remove(db_session.bind, "before_cursor_execute", _on_execute)
+
+            assert len(rows) == 15
+            assert len(borrower_names) == 15
+            assert 1 <= len(statements) <= 2
+
 
 
 class TestTransactionRepositoryRecent:

@@ -11,7 +11,7 @@ Notes: Run with: python -m pytest tests/api/test_transfer.py -v
 import pytest
 from sqlalchemy import select
 
-from config.settings import MAX_BORROWS
+from config.settings import max_borrows
 from smart_locker.database.models import (
     DeviceStatus,
     TransactionLog,
@@ -140,12 +140,13 @@ class TestTransfer:
     def test_transfer_receiver_at_borrow_limit(
         self, client, mock_context, test_user, admin_user, test_devices, db_session
     ):
-        """Transfer fails when the receiver already holds MAX_BORROWS devices."""
+        """Transfer fails when the receiver already holds max_borrows() devices."""
+        limit = max_borrows()
         camera = test_devices[0]
-        _borrow_all(db_session, test_user, _create_devices(db_session, MAX_BORROWS))
+        _borrow_all(db_session, test_user, _create_devices(db_session, limit))
         assert (
             DeviceRepository.count_borrowed_by_user(db_session, test_user.id)
-            == MAX_BORROWS
+            == limit
         )
 
         # Admin holds the camera; test_user is already at the limit.
@@ -216,11 +217,12 @@ class TestBorrowLimit:
     def test_borrow_at_limit_fails(
         self, client, mock_context, test_user, test_devices, db_session
     ):
-        """The next borrow after MAX_BORROWS active loans is refused."""
-        _borrow_all(db_session, test_user, _create_devices(db_session, MAX_BORROWS))
+        """The next borrow after max_borrows() active loans is refused."""
+        limit = max_borrows()
+        _borrow_all(db_session, test_user, _create_devices(db_session, limit))
         assert (
             DeviceRepository.count_borrowed_by_user(db_session, test_user.id)
-            == MAX_BORROWS
+            == limit
         )
 
         mock_context.session_mgr.start_session(test_user)
@@ -230,7 +232,7 @@ class TestBorrowLimit:
         assert data["success"] is False
         assert data["message"] == (
             f"Could not borrow {test_devices[0].name}: "
-            f"borrow limit reached ({MAX_BORROWS}/{MAX_BORROWS})."
+            f"borrow limit reached ({limit}/{limit})."
         )
 
         db_session.expire_all()

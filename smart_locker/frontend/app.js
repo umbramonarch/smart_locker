@@ -58,7 +58,7 @@ function applyAssetLabels(label) {
 }
 
 /**
- * Load SMART_LOCKER_ASSET_LABEL, session timeout, pending bind TTL, and slot bounds from the backend.
+ * Load SMART_LOCKER_ASSET_LABEL, session timeout, pending bind TTL, slot bounds, and max_borrows from the backend.
  * Demo mode keeps the defaults.
  * @returns {Promise<void>}
  */
@@ -69,6 +69,10 @@ async function loadSiteConfig() {
     if (!res.ok) return;
     const cfg = await res.json();
     if (cfg && typeof cfg.asset_label === 'string') applyAssetLabels(cfg.asset_label);
+    if (cfg && typeof cfg.max_borrows === 'number' && cfg.max_borrows >= 1) {
+      S.maxBorrows = Math.floor(cfg.max_borrows);
+      setMenuBorrowCount(S.devices);
+    }
     if (cfg && typeof cfg.session_timeout_seconds === 'number' && cfg.session_timeout_seconds >= 1) {
       S.cdSeconds = Math.floor(cfg.session_timeout_seconds);
       S.cdWarnAt = Math.min(10, S.cdSeconds - 1);
@@ -119,6 +123,8 @@ const S = {
   pendingBindTtlSeconds: 60, // matches PENDING_BIND_TTL_SECONDS in settings.py
   defaultVisibleSlots: 12, // matches DEFAULT_VISIBLE_SLOTS in settings.py
   maxLockerSlot: 500,   // matches MAX_LOCKER_SLOT in settings.py
+  maxBorrows: 15,       // matches MAX_BORROWS in settings.py
+  borrowedCount: 0,     // current user's active borrow count
   customSlotCount: 0,   // session-expandable slot count for the admin slot grid
   lastClickX: null,     // track click origin for circle reveal
   lastClickY: null,
@@ -211,6 +217,13 @@ async function apiBorrow(device_id) {
   if (USE_DEMO) {
     await sleep(480); // simulate borrow API round-trip
     const d = S.devices.find(x => x.id === device_id);
+    const held = S.devices.filter(x => x.borrower_name === 'You').length;
+    if (held >= S.maxBorrows) {
+      return {
+        success: false,
+        message: `Could not borrow ${d?.name ?? 'Device'}: borrow limit reached (${held}/${S.maxBorrows}).`,
+      };
+    }
     if (d) { d.status = 'borrowed'; d.borrower_name = 'You'; }
     return { success: true, message: `${d?.name ?? 'Device'} borrowed.` };
   }
@@ -244,6 +257,13 @@ async function apiTransfer(device_id) {
   if (USE_DEMO) {
     await sleep(480);
     const d = S.devices.find(x => x.id === device_id);
+    const held = S.devices.filter(x => x.borrower_name === 'You').length;
+    if (held >= S.maxBorrows) {
+      return {
+        success: false,
+        message: `Could not transfer ${d?.name ?? 'Device'}: borrow limit reached (${held}/${S.maxBorrows}).`,
+      };
+    }
     if (d) { d.status = 'borrowed'; d.borrower_name = 'You'; }
     return { success: true, message: `${d?.name ?? 'Device'} transferred to you.` };
   }
@@ -718,6 +738,7 @@ async function endSession(fromTimeout = false, fromSSE = false) {
   S.devices  = [];
   S.selected = null;
   S.customSlotCount = 0;
+  S.borrowedCount = 0;
   adminSessionActive = false;
   closeAdminPanel();
   hideRegisterDeviceOverlay();
@@ -734,8 +755,9 @@ async function endSession(fromTimeout = false, fromSSE = false) {
  * @param {number} user.id - User database ID.
  * @param {string} user.name - User's full display name.
  * @param {string} user.role - User role ('admin' or 'user').
+ * @param {Object} [sseData] - Optional raw SSE payload with fast borrow stats.
  */
-function fillMainMenu(user) {
+function fillMainMenu(user, sseData) {
   const first = user.name.split(' ')[0].toUpperCase();
   document.getElementById('menu-name').textContent    = first;
   document.getElementById('user-avatar').textContent  =
@@ -746,32 +768,82 @@ function fillMainMenu(user) {
   pill.className   = 'role-pill' + (user.role === 'admin' ? ' admin' : '');
   // Enhancement E: re-split the dynamic text
   splitMenuText();
+  applyLiveBorrowStats(sseData);
   updateMenuBorrowCount();
 }
 
+/** @type {Promise<void>|null} In-flight device fetch promise to coalesce concurrent calls */
+let borrowCountPromise = null;
+/** @type {boolean} True when another refresh was requested while a fetch was already in flight */
+let borrowCountDirty = false;
+
 /**
- * Refresh the optional N/5 borrowed line on the scan-first main menu.
+ * Refresh the optional N / M borrowed line on the scan-first main menu.
+ * Concurrent calls coalesce with a trailing fetch so rapid tag scans never
+ * settle on a device list fetched before the latest tap.
  * @returns {Promise<void>}
  */
 async function updateMenuBorrowCount() {
   const el = document.getElementById('menu-borrow-count');
   if (!el) return;
-  try {
-    const devices = await apiGetDevices();
-    S.devices = devices;
-    setMenuBorrowCount(devices);
-  } catch (_) { /* leave the last count */ }
+  if (borrowCountPromise) {
+    borrowCountDirty = true;
+    return borrowCountPromise;
+  }
+  borrowCountPromise = (async () => {
+    try {
+      do {
+        borrowCountDirty = false;
+        try {
+          const devices = await apiGetDevices();
+          if (!borrowCountDirty) {
+            S.devices = devices;
+            setMenuBorrowCount(devices);
+          }
+        } catch (_) { /* leave the last count */ }
+      } while (borrowCountDirty);
+    } finally {
+      borrowCountPromise = null;
+    }
+  })();
+  return borrowCountPromise;
 }
 
 /**
- * Write the main-menu "N / 5 borrowed" line from an already-fetched list.
- * @param {Array<Object>} devices - Device list from the API.
+ * Write the main-menu "N / M borrowed" line from an already-fetched list or cached count.
+ * @param {Array<Object>} [devices] - Device list from the API.
  */
 function setMenuBorrowCount(devices) {
   const el = document.getElementById('menu-borrow-count');
   if (!el) return;
-  const n = devices.filter(d => d.borrower_name === 'You').length;
-  el.textContent = `${n} / 5 borrowed`;
+  const n = Array.isArray(devices)
+    ? devices.filter(d => d.borrower_name === 'You').length
+    : S.borrowedCount;
+  S.borrowedCount = n;
+  el.textContent = `${n} / ${S.maxBorrows} borrowed`;
+  el.classList.toggle('at-limit', n >= S.maxBorrows);
+}
+
+/**
+ * Apply live borrow count and limit from an SSE payload without waiting for GET /api/devices.
+ * @param {Object} [data] - SSE payload (auth_success or device_action).
+ * @returns {boolean} True if borrowed_count was present in the payload.
+ */
+function applyLiveBorrowStats(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (typeof data.max_borrows === 'number' && data.max_borrows >= 1) {
+    S.maxBorrows = Math.floor(data.max_borrows);
+  }
+  if (typeof data.borrowed_count === 'number' && data.borrowed_count >= 0) {
+    S.borrowedCount = Math.floor(data.borrowed_count);
+    const el = document.getElementById('menu-borrow-count');
+    if (el) {
+      el.textContent = `${S.borrowedCount} / ${S.maxBorrows} borrowed`;
+      el.classList.toggle('at-limit', S.borrowedCount >= S.maxBorrows);
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -782,6 +854,7 @@ function setMenuBorrowCount(devices) {
  * @returns {Promise<void>}
  */
 async function refreshAfterDeviceAction(data) {
+  applyLiveBorrowStats(data);
   await updateMenuBorrowCount();
   const devices = S.devices || [];
   const detailOpen = S.screen === 'device-detail';
@@ -1264,11 +1337,19 @@ function openDetail(dev, mode) {
   const btn = document.getElementById('confirm-btn');
   btn.className = 'confirm-btn';
   if (mode === 'borrow') {
+    const myBorrows = S.devices.length
+      ? S.devices.filter(d => d.borrower_name === 'You').length
+      : S.borrowedCount;
     if (avail && calBlocked(dev)) {
       btn.textContent = calState(dev) === 'due' ? 'Calibration Due' : 'Calibration Overdue';
       btn.classList.add('disabled');
+    } else if (avail && myBorrows >= S.maxBorrows) {
+      btn.textContent = `Borrow Limit (${myBorrows}/${S.maxBorrows})`;
+      btn.classList.add('disabled');
+    } else if (avail) {
+      btn.textContent = 'Confirm Borrow';
+      btn.classList.add('do-borrow');
     }
-    else if (avail) { btn.textContent = 'Confirm Borrow';    btn.classList.add('do-borrow'); }
     else if (maint) { btn.textContent = 'Under Maintenance'; btn.classList.add('disabled'); }
     else            { btn.textContent = 'Already Borrowed';  btn.classList.add('disabled'); }
   } else {
@@ -3612,7 +3693,7 @@ function connectSSE() {
     dismissSlotOverlay();
     const data = JSON.parse(e.data);
     S.user = data.user;
-    fillMainMenu(data.user);
+    fillMainMenu(data.user, data);
     navigate('main-menu');
     armIdle();
   });

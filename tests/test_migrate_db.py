@@ -221,3 +221,37 @@ def test_already_nonunique_index_is_untouched(tmp_path, monkeypatch, capsys):
     migrate_db.migrate()
     assert "SKIP  ix_devices_locker_slot" in capsys.readouterr().out
     assert _slot_index_flag(db) == (True, False)
+
+
+def test_status_borrower_composite_index_created_when_columns_exist(
+    tmp_path, monkeypatch, capsys
+):
+    """A DB with status and current_borrower_id gets ix_devices_status_borrower."""
+    from scripts import migrate_db
+
+    db = tmp_path / "borrower_idx.db"
+    con = sqlite3.connect(db)
+    con.execute("""
+        CREATE TABLE devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pm_number VARCHAR(50) NOT NULL UNIQUE,
+            name VARCHAR(100) NOT NULL,
+            device_type VARCHAR(50) NOT NULL,
+            locker_slot INTEGER,
+            status VARCHAR(20),
+            current_borrower_id INTEGER
+        )
+    """)
+    con.commit()
+    con.close()
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+
+    migrate_db.migrate()
+    capsys.readouterr()
+    assert "ix_devices_status_borrower" in _index_names(db)
+
+    migrate_db.migrate()
+    out = capsys.readouterr().out
+    assert "SKIP  ix_devices_status_borrower" in out
+    assert "ix_devices_status_borrower" in _index_names(db)
+

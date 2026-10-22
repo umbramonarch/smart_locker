@@ -47,7 +47,7 @@ class TestConfigContract:
         body = resp.json()
         assert set(body) == CONFIG_KEYS
         assert body["asset_label"] == "PM number"
-        assert body["max_borrows"] == 5
+        assert body["max_borrows"] == 15
         assert body["calibration_warn_days"] == 14
         assert body["default_visible_slots"] == 12
         assert body["max_locker_slot"] == 500

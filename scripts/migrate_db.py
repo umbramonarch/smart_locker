@@ -163,6 +163,18 @@ def migrate() -> None:
         con.rollback()
         raise
 
+    # Composite index for per-user borrow count and borrowed-device lookups.
+    if _column_exists(cur, "devices", "status") and _column_exists(
+        cur, "devices", "current_borrower_id"
+    ):
+        if _index_exists(cur, "ix_devices_status_borrower"):
+            print("  SKIP  ix_devices_status_borrower (already exists)")
+        else:
+            cur.execute(
+                "CREATE INDEX ix_devices_status_borrower ON devices (status, current_borrower_id)"
+            )
+            print("  CREATE INDEX ix_devices_status_borrower")
+
     # --- Table creation: registrants (self-service registration name list) ---
     if _table_exists(cur, "registrants"):
         print("  SKIP  registrants table (already exists)")

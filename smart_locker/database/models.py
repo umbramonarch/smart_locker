@@ -198,6 +198,7 @@ class Device(Base):
     __table_args__ = (
         Index("ix_devices_tag_hmac", "tag_hmac", unique=True),
         Index("ix_devices_locker_slot", "locker_slot"),
+        Index("ix_devices_status_borrower", "status", "current_borrower_id"),
     )
 
 
