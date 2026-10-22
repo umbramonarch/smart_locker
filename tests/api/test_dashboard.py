@@ -1,11 +1,12 @@
 """
 File: test_dashboard.py
 Description: Tests for public Inventory/Locker/Display GETs,
-             owner edit, and dashboard NFC bind/unbind.
+             owner edit, locker slot edit, and dashboard NFC bind/unbind.
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dashboard.py -v
 """
 import asyncio
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,6 +21,20 @@ from smart_locker.security.hashing import compute_uid_hmac
 
 import smart_locker.api.app_context as ctx_module
 from tests.api.helpers import catalog_workbook
+
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "smart_locker" / "frontend"
+
+
+def _dashboard_js() -> str:
+    """Read the dashboard.js source served to the network dashboard."""
+    return (FRONTEND_DIR / "dashboard.js").read_text(encoding="utf-8")
+
+
+def _js_function(src: str, name: str) -> str:
+    """Slice one top-level ``function name(...) { ... }`` out of JS source."""
+    start = src.index(f"function {name}(")
+    return src[start:src.index("\n}\n", start)]
+
 
 class TestDashboardInventoryAndDisplay:
     """Inventory is Excel; Locker is SQLite; Display is a kiosk snapshot."""
@@ -291,6 +306,143 @@ class TestDashboardOwnerEditApi:
             json={"pm_number": "PM-001", "owner": "Alex"},
         )
         assert resp.status_code == 503
+
+
+class TestDashboardSlotEditApi:
+    """Public id- and PM-keyed locker slot edits on the dashboard Locker tab."""
+
+    def test_devices_feed_has_id_and_slot_without_sensitive_fields(
+        self, client, test_devices
+    ):
+        """The feed exposes id + locker_slot but never tag_hmac/image_path."""
+        resp = client.get("/api/dashboard/devices")
+        assert resp.status_code == 200
+        rows = {row["pm_number"]: row for row in resp.json()}
+        cam = rows["PM-001"]
+        assert cam["id"] == test_devices[0].id
+        assert cam["locker_slot"] == test_devices[0].locker_slot
+        assert "tag_hmac" not in cam
+        assert "image_path" not in cam
+
+    @pytest.mark.parametrize("slot", [15, 50, 100, 500])
+    def test_set_device_slot_moves_to_high_slots(
+        self, client, test_devices, db_session, monkeypatch, slot
+    ):
+        """Id-keyed slot edits persist to SQLite and reach the devices feed."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        resp = client.post(
+            f"/api/dashboard/devices/{test_devices[0].id}/slot",
+            json={"locker_slot": slot},
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "ok": True,
+            "id": test_devices[0].id,
+            "pm_number": test_devices[0].pm_number,
+            "locker_slot": slot,
+        }
+        db_session.expire_all()
+        assert test_devices[0].locker_slot == slot
+        listed = client.get("/api/dashboard/devices").json()
+        row = next(r for r in listed if r["id"] == test_devices[0].id)
+        assert row["locker_slot"] == slot
+
+    def test_set_device_slot_allows_shared_slot(
+        self, client, test_devices, db_session
+    ):
+        """Moving onto an occupied slot is 200 — both rows keep the slot."""
+        target = test_devices[1].locker_slot
+        resp = client.post(
+            f"/api/dashboard/devices/{test_devices[0].id}/slot",
+            json={"locker_slot": target},
+        )
+        assert resp.status_code == 200
+        db_session.expire_all()
+        assert test_devices[0].locker_slot == target
+        assert test_devices[1].locker_slot == target
+
+    def test_set_device_slot_unknown_id_is_404(self, client):
+        resp = client.post(
+            "/api/dashboard/devices/99999/slot",
+            json={"locker_slot": 5},
+        )
+        assert resp.status_code == 404
+
+    @pytest.mark.parametrize("slot", [0, 501])
+    def test_set_device_slot_out_of_range_is_422(
+        self, client, test_devices, monkeypatch, slot
+    ):
+        """0 and 501 (above the default 500 ceiling) are rejected."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        resp = client.post(
+            f"/api/dashboard/devices/{test_devices[0].id}/slot",
+            json={"locker_slot": slot},
+        )
+        assert resp.status_code == 422
+
+    def test_set_slot_by_pm_is_case_insensitive_and_moves_device(
+        self, client, test_devices, db_session
+    ):
+        """PM-keyed edit matches case-insensitively and moves to slot 35."""
+        resp = client.post(
+            "/api/dashboard/slot",
+            json={"pm_number": " pm-001 ", "locker_slot": 35},
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "ok": True,
+            "id": test_devices[0].id,
+            "pm_number": test_devices[0].pm_number,
+            "locker_slot": 35,
+        }
+        db_session.expire_all()
+        assert test_devices[0].locker_slot == 35
+
+    def test_set_slot_by_pm_blank_is_400(self, client):
+        """Whitespace-only pm_number is a 400, not a silent match."""
+        resp = client.post(
+            "/api/dashboard/slot",
+            json={"pm_number": "   ", "locker_slot": 35},
+        )
+        assert resp.status_code == 400
+
+    def test_set_slot_by_pm_unknown_pm_is_404(self, client):
+        resp = client.post(
+            "/api/dashboard/slot",
+            json={"pm_number": "PM-MISSING", "locker_slot": 35},
+        )
+        assert resp.status_code == 404
+
+    def test_set_slot_by_pm_out_of_range_is_422(
+        self, client, test_devices, monkeypatch
+    ):
+        """Out-of-range locker_slot is rejected before the PM is looked up."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        resp = client.post(
+            "/api/dashboard/slot",
+            json={"pm_number": "PM-001", "locker_slot": 501},
+        )
+        assert resp.status_code == 422
+
+    def test_dashboard_js_next_free_respects_max_locker_slot(self):
+        """firstFreeDashboardSlot stops at maxLockerSlot (null when full) and
+        the slot dialog disables Next-free plus hides hints for out-of-range
+        input — the UI never offers maxLockerSlot + 1, which the API 422s."""
+        src = _dashboard_js()
+        first_free = _js_function(src, "firstFreeDashboardSlot")
+        open_dialog = _js_function(src, "openSlotDialog")
+        hint = _js_function(src, "updateSlotDialogHint")
+
+        assert "while (slot <= maxLockerSlot && used.has(slot))" in first_free
+        assert "return slot <= maxLockerSlot ? slot : null;" in first_free
+
+        assert "nextFree.disabled = freeSlot === null" in open_dialog
+        assert "'No free slot'" in open_dialog
+
+        assert (
+            "if (!Number.isInteger(slotNum) || slotNum < 1 "
+            "|| slotNum > maxLockerSlot)" in hint
+        )
 
 
 class TestDashboardTagApi:

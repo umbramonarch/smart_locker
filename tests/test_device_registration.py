@@ -1,7 +1,8 @@
 """
 File: test_device_registration.py
 Description: Unit tests for DeviceRegistrationService (registerable catalog
-             listing and register-and-commit with Location write-back).
+             listing, register-and-commit with Location write-back) and the
+             dynamic 1..MAX_LOCKER_SLOT ceiling on register/move.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_device_registration.py -v
 """
@@ -17,6 +18,7 @@ from smart_locker.services.device_registration import (
     InvalidSlot,
     SourcePathNotConfigured,
     UnknownPm,
+    set_locker_slot,
 )
 from tests.api.helpers import catalog_workbook
 
@@ -149,3 +151,79 @@ class TestRegisterAndCommit:
             DeviceRegistrationService.register_and_commit(db_session, "PM-XL", 1)
         assert rolled_back == [True]
         assert scheduled == []
+
+
+class TestDynamicSlotCeiling:
+    """Slots up to the dynamic 500 ceiling work for register and move."""
+
+    @staticmethod
+    def _workbook(tmp_path, monkeypatch):
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Manufacturer", "Model"],
+            ["PM-XL", "Bench Scope", "Fluke", "87V"],
+        ])
+        _point_at(monkeypatch, path)
+
+    @staticmethod
+    def _device(db_session):
+        return DeviceRepository.create(
+            db_session,
+            name="Movable Scope",
+            device_type="scope",
+            pm_number="PM-MOVE",
+            locker_slot=1,
+        )
+
+    @pytest.mark.parametrize("slot", [15, 50, 100, 500])
+    def test_register_and_commit_accepts_high_slots(
+        self, db_session, tmp_path, monkeypatch, scheduled, slot
+    ):
+        """Registering into slot 15..500 persists it and schedules write-back."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        self._workbook(tmp_path, monkeypatch)
+
+        device = DeviceRegistrationService.register_and_commit(db_session, "PM-XL", slot)
+
+        assert device.locker_slot == slot
+        db_session.expire_all()
+        assert DeviceRepository.find_by_pm(db_session, "PM-XL").locker_slot == slot
+        assert scheduled == [True]
+
+    @pytest.mark.parametrize("slot", [15, 50, 100, 500])
+    def test_set_locker_slot_accepts_high_slots(self, db_session, monkeypatch, slot):
+        """Moving an existing device to slot 15..500 persists the new slot."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        device = self._device(db_session)
+
+        moved = set_locker_slot(db_session, device, slot)
+
+        assert moved is device
+        assert device.locker_slot == slot
+        db_session.expire_all()
+        assert DeviceRepository.find_by_pm(db_session, "PM-MOVE").locker_slot == slot
+
+    @pytest.mark.parametrize("slot", [0, -1, 501])
+    def test_set_locker_slot_rejects_out_of_range(self, db_session, monkeypatch, slot):
+        """0, -1, and 501 (above the default 500 ceiling) raise InvalidSlot."""
+        monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
+        device = self._device(db_session)
+
+        with pytest.raises(InvalidSlot):
+            set_locker_slot(db_session, device, slot)
+
+        assert device.locker_slot == 1
+
+    def test_raised_ceiling_allows_slot_750(
+        self, db_session, tmp_path, monkeypatch, scheduled
+    ):
+        """SMART_LOCKER_MAX_LOCKER_SLOT=1000 admits slot 750 without restart."""
+        monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "1000")
+        device = self._device(db_session)
+
+        set_locker_slot(db_session, device, 750)
+        assert device.locker_slot == 750
+
+        self._workbook(tmp_path, monkeypatch)
+        registered = DeviceRegistrationService.register_and_commit(db_session, "PM-XL", 750)
+        assert registered.locker_slot == 750
+        assert scheduled == [True]

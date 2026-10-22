@@ -2,12 +2,14 @@
  * @fileoverview Public dashboard: Inventory (Excel), Locker (SQLite), and
  *               Display (kiosk snapshot). Sort, search, status filter, and
  *               polling. Owner change is Inventory only (not locker PMs).
- *               The 5-tap on the header clock opens
+ *               Locker slots are editable from the Locker tab and the
+ *               5-tap admin overlay. The 5-tap on the header clock opens
  *               users, logs, and NFC unbind / arm-bind. No login. No remote
  *               control of the kiosk.
  * @project smart_locker/frontend
  * @description Tabs switch locally. Inventory errors (share down) leave
- *              the Locker tab usable. Asset-label text comes from /api/config.
+ *              the Locker tab usable. Asset-label text and the max slot
+ *              number come from /api/config.
  */
 
 /* ── State ────────────────────────────────────────────────────────────────── */
@@ -77,6 +79,13 @@ let renameUserId = null;
 /** True while a rename POST is in flight — Enter/click must not resend. */
 let renameInFlight = false;
 
+/** Highest locker slot number the site allows (GET /api/config). */
+let maxLockerSlot = 500;
+/** Device open in the slot dialog ({ id, pm, name, current }), or null. */
+let slotEditTarget = null;
+/** True while a slot POST is in flight — Enter/click must not resend. */
+let slotInFlight = false;
+
 
 /**
  * Apply the site join-key label to Inventory and Locker column headers.
@@ -101,6 +110,11 @@ async function loadSiteConfig() {
     if (!res.ok) return;
     const data = await res.json();
     if (data && typeof data.asset_label === 'string') applyAssetLabel(data.asset_label);
+    if (data && typeof data.max_locker_slot === 'number' && data.max_locker_slot >= 1) {
+      maxLockerSlot = data.max_locker_slot;
+      const slotInput = document.getElementById('slot-input');
+      if (slotInput) slotInput.max = String(maxLockerSlot);
+    }
   } catch (_) { /* keep built-in column title */ }
 }
 
@@ -398,7 +412,7 @@ function renderDevices() {
 
   tbody.innerHTML = data.map(d => `
     <tr>
-      <td>${d.locker_slot ?? '—'}</td>
+      <td>${slotCell(d)}</td>
       <td>${esc(d.pm_number)}</td>
       <td>${esc(d.name)}</td>
       <td>${esc(d.device_type ?? '')}</td>
@@ -455,6 +469,21 @@ function esc(str) {
 function ownerCell(pm, owner) {
   const text = owner || '—';
   return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}">${esc(text)}</button>`;
+}
+
+
+/**
+ * Clickable locker-slot cell for the Locker tab and the admin overlay.
+ * Opens the slot dialog for the device.
+ *
+ * @param {Object} d - Locker row (id, pm_number, name, locker_slot).
+ * @returns {string} Button HTML.
+ */
+function slotCell(d) {
+  const text = d.locker_slot != null ? String(d.locker_slot) : '—';
+  const idAttr = d.id != null ? String(d.id) : '';
+  const slotAttr = d.locker_slot != null ? String(d.locker_slot) : '';
+  return `<button type="button" class="slot-btn" data-slot-id="${esc(idAttr)}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(slotAttr)}" title="Change locker slot">${esc(text)}</button>`;
 }
 
 
@@ -535,6 +564,164 @@ async function confirmOwnerEdit() {
       err.style.display = '';
     }
   } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+
+/* ── Slot edit ───────────────────────────────────────────────────────────── */
+
+/**
+ * Lowest locker slot (>= 1) not used by any other device row.
+ *
+ * @param {string} excludePm - PM being moved; its own slot stays available.
+ * @returns {number|null} First free slot number in 1..maxLockerSlot, or null when full.
+ */
+function firstFreeDashboardSlot(excludePm) {
+  const used = new Set();
+  devicesData.forEach(d => {
+    if (!d || d.pm_number === excludePm) return;
+    const slot = Number(d.locker_slot);
+    if (Number.isInteger(slot) && slot >= 1) used.add(slot);
+  });
+  let slot = 1;
+  while (slot <= maxLockerSlot && used.has(slot)) slot += 1;
+  return slot <= maxLockerSlot ? slot : null;
+}
+
+
+/**
+ * Say whether the typed slot is free or already holds another device.
+ */
+function updateSlotDialogHint() {
+  const input = document.getElementById('slot-input');
+  const hint = document.getElementById('slot-dialog-hint');
+  if (!input || !hint || !slotEditTarget) return;
+  const slotNum = Number(input.value.trim());
+  if (!Number.isInteger(slotNum) || slotNum < 1 || slotNum > maxLockerSlot) {
+    hint.textContent = '';
+    return;
+  }
+  const holder = devicesData.find(d =>
+    d && d.pm_number !== slotEditTarget.pm && Number(d.locker_slot) === slotNum
+  );
+  hint.textContent = holder
+    ? `Slot ${slotNum} currently holds: ${holder.name || 'Unnamed'} (${holder.pm_number}) — saving will share this slot.`
+    : `Slot ${slotNum} is currently free.`;
+}
+
+
+/**
+ * Open the slot dialog for one device.
+ *
+ * @param {Object} target - { id, pm, name, current }.
+ */
+function openSlotDialog(target) {
+  if (!target) return;
+  slotEditTarget = target;
+  const dialog = document.getElementById('slot-dialog');
+  const pmEl = document.getElementById('slot-dialog-pm');
+  const input = document.getElementById('slot-input');
+  const nextFree = document.getElementById('slot-next-free');
+  const err = document.getElementById('slot-dialog-error');
+  const freeSlot = firstFreeDashboardSlot(target.pm);
+  if (pmEl) pmEl.textContent = target.name ? `${target.pm} — ${target.name}` : target.pm;
+  if (input) {
+    input.max = String(maxLockerSlot);
+    input.value = String(target.current || freeSlot || 1);
+  }
+  if (nextFree) {
+    nextFree.disabled = freeSlot === null;
+    nextFree.textContent = freeSlot === null ? 'No free slot' : `Next free (#${freeSlot})`;
+  }
+  if (err) {
+    err.textContent = '';
+    err.style.display = 'none';
+  }
+  updateSlotDialogHint();
+  if (dialog) dialog.hidden = false;
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+
+/**
+ * Hide the slot dialog without writing.
+ */
+function closeSlotDialog() {
+  slotEditTarget = null;
+  const dialog = document.getElementById('slot-dialog');
+  if (dialog) dialog.hidden = true;
+}
+
+
+/**
+ * Validate the typed slot and POST it. Errors stay visible; the tables
+ * refresh only after a confirmed save.
+ */
+async function confirmSlotEdit() {
+  const input = document.getElementById('slot-input');
+  const err = document.getElementById('slot-dialog-error');
+  const btn = document.getElementById('slot-confirm');
+  // Capture the target now: closing the dialog mid-request must not
+  // redirect the save or the status line.
+  const target = slotEditTarget;
+  if (!target || !input || slotInFlight) return;
+  const slotNum = Number(input.value.trim());
+  if (!Number.isInteger(slotNum) || slotNum < 1 || slotNum > maxLockerSlot) {
+    if (err) {
+      err.textContent = `Slot must be an integer between 1 and ${maxLockerSlot}.`;
+      err.style.display = '';
+    }
+    return;
+  }
+  slotInFlight = true;
+  if (btn) btn.disabled = true;
+  if (err) {
+    err.textContent = '';
+    err.style.display = 'none';
+  }
+  const byId = Number.isInteger(target.id) && target.id >= 1;
+  try {
+    const res = await fetch(byId ? `/api/dashboard/devices/${target.id}/slot` : '/api/dashboard/slot', {
+      method: 'POST',
+      headers: dashboardJsonHeaders(),
+      body: JSON.stringify(byId
+        ? { locker_slot: slotNum }
+        : { pm_number: target.pm, locker_slot: slotNum }),
+    });
+    if (!res.ok) {
+      let detail = 'Could not change locker slot.';
+      try {
+        const body = await res.json();
+        if (body && body.detail) detail = String(body.detail);
+      } catch (_) { /* keep default */ }
+      if (err) {
+        err.textContent = detail;
+        err.style.display = '';
+      }
+      return;
+    }
+    closeSlotDialog();
+    const overlay = document.getElementById('admin-overlay');
+    const overlayOpen = !!(overlay && !overlay.hidden);
+    if (overlayOpen) {
+      const status = document.getElementById('admin-tag-status');
+      if (status) status.textContent = `Moved ${target.pm} to slot ${slotNum}.`;
+    }
+    await Promise.all([
+      fetchTables(),
+      overlayOpen ? fetchAdminTables() : Promise.resolve(),
+    ]);
+  } catch (_) {
+    if (err) {
+      err.textContent = 'Could not change locker slot.';
+      err.style.display = '';
+    }
+  } finally {
+    slotInFlight = false;
     if (btn) btn.disabled = false;
   }
 }
@@ -673,15 +860,17 @@ function renderAdminOverlay() {
     const unbind = tagged
       ? `<button type="button" class="admin-tag-btn" data-unbind-pm="${esc(d.pm_number)}">Unbind</button>`
       : '';
+    const slotAction = `<button type="button" class="admin-tag-btn" data-slot-id="${esc(d.id != null ? String(d.id) : '')}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(d.locker_slot != null ? String(d.locker_slot) : '')}">Slot</button>`;
     return `
       <tr>
-        <td>${d.locker_slot ?? '—'}</td>
+        <td>${slotCell(d)}</td>
         <td>${esc(d.pm_number)}</td>
         <td>${esc(d.name)}</td>
         <td>${tagged ? 'Tagged' : 'No tag'}</td>
         <td>
           <button type="button" class="admin-tag-btn admin-tag-bind" data-bind-pm="${esc(d.pm_number)}">${bindLabel}</button>
           ${unbind}
+          ${slotAction}
         </td>
       </tr>
     `;
@@ -955,6 +1144,15 @@ function initEvents() {
     if (btn) {
       openOwnerDialog(btn.dataset.pm || '', btn.dataset.owner || '');
     }
+    const slotOpen = e.target.closest('[data-slot-pm]');
+    if (slotOpen) {
+      openSlotDialog({
+        id: slotOpen.dataset.slotId ? Number(slotOpen.dataset.slotId) : null,
+        pm: slotOpen.dataset.slotPm || '',
+        name: slotOpen.dataset.slotName || '',
+        current: slotOpen.dataset.slotCurrent ? Number(slotOpen.dataset.slotCurrent) : null,
+      });
+    }
     const bindBtn = e.target.closest('[data-bind-pm]');
     if (bindBtn) armBind(bindBtn.dataset.bindPm || '');
     const unbindBtn = e.target.closest('[data-unbind-pm]');
@@ -1020,6 +1218,39 @@ function initEvents() {
   if (renameDialog) {
     renameDialog.addEventListener('click', (e) => {
       if (e.target === renameDialog) closeRenameDialog();
+    });
+  }
+
+  const slotCancel = document.getElementById('slot-cancel');
+  if (slotCancel) slotCancel.addEventListener('click', closeSlotDialog);
+
+  const slotConfirmBtn = document.getElementById('slot-confirm');
+  if (slotConfirmBtn) slotConfirmBtn.addEventListener('click', () => confirmSlotEdit());
+
+  const slotNextFree = document.getElementById('slot-next-free');
+  if (slotNextFree) {
+    slotNextFree.addEventListener('click', () => {
+      const input = document.getElementById('slot-input');
+      if (!input || !slotEditTarget) return;
+      const freeSlot = firstFreeDashboardSlot(slotEditTarget.pm);
+      if (freeSlot === null) return;
+      input.value = String(freeSlot);
+      updateSlotDialogHint();
+    });
+  }
+
+  const slotInput = document.getElementById('slot-input');
+  if (slotInput) {
+    slotInput.addEventListener('input', updateSlotDialogHint);
+    slotInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') confirmSlotEdit();
+    });
+  }
+
+  const slotDialog = document.getElementById('slot-dialog');
+  if (slotDialog) {
+    slotDialog.addEventListener('click', (e) => {
+      if (e.target === slotDialog) closeSlotDialog();
     });
   }
 }

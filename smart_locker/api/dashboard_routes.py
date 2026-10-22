@@ -1,8 +1,9 @@
 # =============================================================================
 # File: smart_locker/api/dashboard_routes.py
 # Description: Public network-dashboard routes: kiosk display snapshot,
-#              Excel inventory, locker devices, owners, tag bind/unbind,
-#              transaction history, and user management / enrollment.
+#              Excel inventory, locker devices and slot changes, owners,
+#              tag bind/unbind, transaction history, and user
+#              management / enrollment.
 # Project: smart_locker
 # Notes: API layer. All /api/dashboard/ endpoints are public (GETs and POSTs);
 #        NFC binds keep their reader-conflict checks. Persistence goes through
@@ -33,7 +34,9 @@ from smart_locker.api.deps import (
     get_db,
 )
 from smart_locker.api.schemas import (
+    DashboardSlotBody,
     OwnerEditBody,
+    SetSlotRequest,
     TagActionBody,
     UserRegisterBody,
     UserRenameBody,
@@ -43,6 +46,7 @@ from smart_locker.database.models import DeviceStatus
 from smart_locker.database.repositories import DeviceRepository, TransactionRepository
 from smart_locker.domain.identifiers import pm_match_key
 from smart_locker.services.calibration import calibration_fields
+from smart_locker.services.device_registration import InvalidSlot, set_locker_slot
 from smart_locker.services.owner_edit import (
     CatalogUnavailable,
     InvalidOwnerRequest,
@@ -138,9 +142,12 @@ def dashboard_devices(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         db: Active database session (injected by ``get_db``).
 
     Returns:
-        list[dict]: One dict per locker device with status fields and
-                    ``has_tag`` (bool). Sensitive fields (internal IDs,
-                    image paths, ``tag_hmac``) are excluded.
+        list[dict]: One dict per locker device with ``id``, status
+                    fields, and ``has_tag`` (bool). ``id`` lets the
+                    dashboard address slot changes on a device just like
+                    ``GET /api/dashboard/users`` does for users;
+                    sensitive fields (image paths, ``tag_hmac``) are
+                    still excluded.
     """
     devices = DeviceRepository.list_for_dashboard(db)
 
@@ -152,6 +159,7 @@ def dashboard_devices(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             borrower_name = d.current_borrower.display_name
 
         result.append({
+            "id": d.id,
             "pm_number": d.pm_number,
             "name": d.name,
             "device_type": d.device_type,
@@ -168,6 +176,101 @@ def dashboard_devices(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
         })
 
     return result
+
+
+@router.post("/api/dashboard/devices/{device_id}/slot")
+def dashboard_set_device_slot(
+    device_id: int,
+    body: SetSlotRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Change one locker device's physical slot (public dashboard).
+
+    Id-keyed twin of the admin slot endpoint, minus the kiosk session:
+    the dashboard Locker tab addresses rows by the ``id`` that
+    ``GET /api/dashboard/devices`` returns. Slots are shared, so only
+    the cabinet number changes — status, tag, and history stay put.
+
+    Args:
+        device_id: Primary key of the locker device.
+        body: New slot number (1..MAX_LOCKER_SLOT).
+        db: Active database session (injected by ``get_db``).
+
+    Returns:
+        dict: ``ok``, ``id``, ``pm_number``, ``locker_slot``.
+
+    Raises:
+        HTTPException: 404 unknown device id; 422 slot out of range.
+    """
+    device = DeviceRepository.find_by_id(db, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found.")
+
+    try:
+        set_locker_slot(db, device, body.locker_slot)
+    except InvalidSlot as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+    logger.info(
+        "Dashboard set slot for %s (pm=%s) to %s.",
+        device.name,
+        device.pm_number,
+        device.locker_slot,
+    )
+    return {
+        "ok": True,
+        "id": device.id,
+        "pm_number": device.pm_number,
+        "locker_slot": device.locker_slot,
+    }
+
+
+@router.post("/api/dashboard/slot")
+def dashboard_set_slot_by_pm(
+    body: DashboardSlotBody,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Change one locker device's physical slot by PM number (public).
+
+    PM-keyed form of ``POST /api/dashboard/devices/{device_id}/slot``
+    for dashboard payloads that know the PM but not the internal id.
+    Same shared-slot semantics, validation, and ceiling.
+
+    Args:
+        body: PM number and new slot number (1..MAX_LOCKER_SLOT).
+        db: Active database session (injected by ``get_db``).
+
+    Returns:
+        dict: ``ok``, ``id``, ``pm_number``, ``locker_slot``.
+
+    Raises:
+        HTTPException: 400 blank PM; 404 unknown PM; 422 slot out
+            of range.
+    """
+    pm = body.pm_number.strip()
+    if not pm:
+        raise HTTPException(status_code=400, detail="PM number is required.")
+    device = DeviceRepository.find_by_pm(db, pm)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found.")
+
+    try:
+        set_locker_slot(db, device, body.locker_slot)
+    except InvalidSlot as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+    logger.info(
+        "Dashboard set slot for %s (pm=%s) to %s.",
+        device.name,
+        device.pm_number,
+        device.locker_slot,
+    )
+    return {
+        "ok": True,
+        "id": device.id,
+        "pm_number": device.pm_number,
+        "locker_slot": device.locker_slot,
+    }
 
 
 @router.get("/api/dashboard/owners")

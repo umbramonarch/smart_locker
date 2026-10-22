@@ -39,6 +39,7 @@ from smart_locker.api.deps import (
     require_session,
 )
 from smart_locker.api.schemas import (
+    DashboardSlotBody,
     KioskDisplayBody,
     OwnerEditBody,
     RegisterDeviceRequest,
@@ -69,6 +70,7 @@ router.include_router(dashboard_routes.router)
 
 __all__ = [
     "BASE_DIR",
+    "DashboardSlotBody",
     "KioskDisplayBody",
     "OwnerEditBody",
     "REGISTRATION_TIMEOUT_SECONDS",

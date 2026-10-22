@@ -50,7 +50,7 @@ class TestConfigContract:
         assert body["max_borrows"] == 5
         assert body["calibration_warn_days"] == 14
         assert body["default_visible_slots"] == 12
-        assert body["max_locker_slot"] == 48
+        assert body["max_locker_slot"] == 500
         assert body["pending_bind_ttl_seconds"] == 60
         assert body["session_timeout_seconds"] == 120
 
@@ -103,9 +103,9 @@ class TestDynamicSlotCeiling:
 
     @pytest.mark.parametrize("model", [RegisterDeviceRequest, SetSlotRequest])
     def test_slot_above_default_ceiling_is_rejected(self, model, monkeypatch):
-        """49 is out of range with the default ceiling of 48."""
+        """501 is out of range with the default ceiling of 500."""
         monkeypatch.delenv("SMART_LOCKER_MAX_LOCKER_SLOT", raising=False)
-        payload = {"locker_slot": 49}
+        payload = {"locker_slot": 501}
         if model is RegisterDeviceRequest:
             payload["pm_number"] = "PM-001"
         with pytest.raises(ValueError):
@@ -113,12 +113,12 @@ class TestDynamicSlotCeiling:
 
     @pytest.mark.parametrize("model", [RegisterDeviceRequest, SetSlotRequest])
     def test_raised_ceiling_applies_without_restart(self, model, monkeypatch):
-        """Raising the env ceiling makes 49 valid immediately."""
-        monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "60")
-        payload = {"locker_slot": 49}
+        """Raising the env ceiling makes 550 valid immediately."""
+        monkeypatch.setenv("SMART_LOCKER_MAX_LOCKER_SLOT", "600")
+        payload = {"locker_slot": 550}
         if model is RegisterDeviceRequest:
             payload["pm_number"] = "PM-001"
-        assert model(**payload).locker_slot == 49
+        assert model(**payload).locker_slot == 550
 
     def test_slot_below_one_is_rejected(self):
         """Slots start at 1."""

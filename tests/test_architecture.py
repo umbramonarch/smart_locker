@@ -245,7 +245,7 @@ class TestConfigEndpointContract:
             "max_borrows": 5,
             "calibration_warn_days": 14,
             "default_visible_slots": 12,
-            "max_locker_slot": 48,
+            "max_locker_slot": 500,
             "pending_bind_ttl_seconds": 60,
             "session_timeout_seconds": 120,
         }

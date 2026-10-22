@@ -585,7 +585,13 @@
         </div>
         <div class="bind-device-list bind-registerable-list" id="bind-registerable-list"></div>
         <div class="bind-slot-grid" id="bind-slot-grid"></div>
-        <p class="bind-hint">Counts show devices after saving.</p>
+        <div class="bind-slot-toolbar">
+          <p class="bind-hint" id="bind-add-slot-hint">Counts show devices after saving.</p>
+          <div class="bind-slot-jump">
+            <input type="text" id="bind-add-slot-jump" class="register-input bind-slot-jump-input" placeholder="Slot #" autocomplete="off" spellcheck="false" inputmode="none" maxlength="4">
+            <button type="button" class="bind-slot-jump-btn" id="bind-add-slot-jump-btn">Go</button>
+          </div>
+        </div>
         <div class="bind-add-actions">
           <button type="button" class="bind-unbind" id="bind-add-back">Back</button>
           <button type="button" class="bind-go" id="bind-add-submit">Continue</button>
@@ -596,7 +602,13 @@
       <div class="bind-step hidden" id="bind-step-slot">
         <p class="bind-hint">Pick a slot for <strong id="bind-slot-name">—</strong>.</p>
         <div class="bind-slot-grid" id="bind-change-slot-grid"></div>
-        <p class="bind-hint">Counts show devices after saving.</p>
+        <div class="bind-slot-toolbar">
+          <p class="bind-hint" id="bind-change-slot-hint">Counts show devices after saving.</p>
+          <div class="bind-slot-jump">
+            <input type="text" id="bind-change-slot-jump" class="register-input bind-slot-jump-input" placeholder="Slot #" autocomplete="off" spellcheck="false" inputmode="none" maxlength="4">
+            <button type="button" class="bind-slot-jump-btn" id="bind-change-slot-jump-btn">Go</button>
+          </div>
+        </div>
         <div class="bind-add-actions">
           <button type="button" class="bind-unbind" id="bind-slot-back">Back</button>
           <button type="button" class="bind-go" id="bind-slot-submit">Save slot</button>
