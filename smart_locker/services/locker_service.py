@@ -14,7 +14,7 @@ Notes: The borrow limit is configured via MAX_BORROWS in config/settings.py
 
 import logging
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
@@ -22,7 +22,7 @@ from config.settings import max_borrows
 from smart_locker.auth.session_manager import UserSession
 from smart_locker.database.models import Device, DeviceStatus, User, UserRole
 from smart_locker.database.repositories import DeviceRepository, TransactionRepository, UserRepository
-from smart_locker.services.calibration import borrow_block_reason
+from smart_locker.services.calibration import calibration_fields
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +44,15 @@ class LoanOutcome:
 
     success: bool
     reason: str = ""
+    calibration_warning: str | None = None
+    calibration_state: str | None = None
+    device: Device | None = field(default=None, compare=False)
 
     def __bool__(self) -> bool:
         return self.success
+
+
+BorrowResult = LoanOutcome
 
 
 def _write_location(db_session: Session) -> None:
@@ -88,8 +94,9 @@ class LockerService:
             notes: Optional notes for the transaction.
 
         Returns:
-            LoanOutcome — truthy on success; ``reason`` says why a refusal
-            happened (calibration due/overdue, maintenance, limit, …).
+            LoanOutcome — truthy on success (carrying calibration warning/state
+            and device); ``reason`` says why a refusal happened (maintenance,
+            borrow limit, …).
         """
         with USER_STATE_LOCK:
             return LockerService._borrow_device_locked(
@@ -135,17 +142,7 @@ class LockerService:
                 device.name,
                 device.status.value,
             )
-            return LoanOutcome(False, reason)
-
-        block = borrow_block_reason(device.calibration_due)
-        if block is not None:
-            logger.warning(
-                "Borrow refused: %s (device=%d) — %s.",
-                device.name,
-                device_id,
-                block,
-            )
-            return LoanOutcome(False, block)
+            return LoanOutcome(False, reason, device=device)
 
         limit = max_borrows()
         borrowed_count = DeviceRepository.count_borrowed_by_user(db_session, user.id)
@@ -157,21 +154,47 @@ class LockerService:
                 limit,
             )
             return LoanOutcome(
-                False, f"borrow limit reached ({borrowed_count}/{limit})"
+                False, f"borrow limit reached ({borrowed_count}/{limit})", device=device
             )
 
+        cal = calibration_fields(device.calibration_due)
+        cal_state = cal["calibration_state"]
+        cal_warn = cal["calibration_warning"]
+
+        effective_notes = (
+            notes
+            if notes is not None
+            else (cal_warn if cal_state in ("due", "overdue") else None)
+        )
+
         DeviceRepository.borrow(db_session, device, user.id)
-        TransactionRepository.log_borrow(db_session, user.id, device_id, notes)
+        TransactionRepository.log_borrow(
+            db_session, user.id, device_id, effective_notes
+        )
         user_session.touch()
         _write_location(db_session)
 
-        logger.info(
-            "%s borrowed %s (device=%d)",
-            user.display_name,
-            device.name,
-            device_id,
+        if cal_warn:
+            logger.info(
+                "%s borrowed %s (device=%d) [calibration warning: %s]",
+                user.display_name,
+                device.name,
+                device_id,
+                cal_warn,
+            )
+        else:
+            logger.info(
+                "%s borrowed %s (device=%d)",
+                user.display_name,
+                device.name,
+                device_id,
+            )
+        return LoanOutcome(
+            True,
+            calibration_warning=cal_warn,
+            calibration_state=cal_state,
+            device=device,
         )
-        return LoanOutcome(True)
 
     @staticmethod
     def return_device(
@@ -270,8 +293,8 @@ class LockerService:
 
         Runs the same refusal ladder as ``transfer_device`` in the same order
         — expired session, missing device, not borrowed, already held, no
-        recorded borrower, calibration block, borrow limit — so a caller can
-        refuse before offering the handover prompt.
+        recorded borrower, borrow limit — so a caller can refuse before
+        offering the handover prompt.
 
         Args:
             db_session: Active database session.
@@ -296,7 +319,7 @@ class LockerService:
                 device.id,
                 device.name,
             )
-            return LoanOutcome(False, "not borrowed")
+            return LoanOutcome(False, "not borrowed", device=device)
 
         user = user_session.user
         if device.current_borrower_id == user.id:
@@ -305,24 +328,14 @@ class LockerService:
                 device.id,
                 user.display_name,
             )
-            return LoanOutcome(False, "already held by you")
+            return LoanOutcome(False, "already held by you", device=device)
 
         if device.current_borrower_id is None:
             logger.warning(
                 "Transfer failed: device %d has no recorded borrower.",
                 device.id,
             )
-            return LoanOutcome(False)
-
-        block = borrow_block_reason(device.calibration_due)
-        if block is not None:
-            logger.warning(
-                "Transfer refused: %s (device=%d) — %s.",
-                device.name,
-                device.id,
-                block,
-            )
-            return LoanOutcome(False, block)
+            return LoanOutcome(False, device=device)
 
         limit = max_borrows()
         new_borrowed_count = DeviceRepository.count_borrowed_by_user(
@@ -336,10 +349,18 @@ class LockerService:
                 limit,
             )
             return LoanOutcome(
-                False, f"borrow limit reached ({new_borrowed_count}/{limit})"
+                False,
+                f"borrow limit reached ({new_borrowed_count}/{limit})",
+                device=device,
             )
 
-        return LoanOutcome(True)
+        cal = calibration_fields(device.calibration_due)
+        return LoanOutcome(
+            True,
+            calibration_warning=cal["calibration_warning"],
+            calibration_state=cal["calibration_state"],
+            device=device,
+        )
 
     @staticmethod
     def transfer_device(
@@ -353,8 +374,7 @@ class LockerService:
         Records a return for the original borrower and a borrow for the new
         user, so the audit trail is preserved. The device stays borrowed;
         only current_borrower_id changes. Enforces the new user's borrow
-        limit and the same calibration block as a fresh borrow — a handover
-        must not keep an overdue unit in circulation.
+        limit and attaches calibration warning metadata on the outcome.
 
         Args:
             db_session: Active database session.
@@ -423,7 +443,12 @@ class LockerService:
             device_id,
             original_borrower_id,
         )
-        return LoanOutcome(True)
+        return LoanOutcome(
+            True,
+            calibration_warning=outcome.calibration_warning,
+            calibration_state=outcome.calibration_state,
+            device=device,
+        )
 
     @staticmethod
     def return_unattended(db_session: Session, device_id: int) -> bool:

@@ -2,19 +2,35 @@
 File: tests/test_locker_service.py
 Description: Unit and contract tests for LockerService per-user borrow limits
              (default 15, dynamically configurable via SMART_LOCKER_MAX_BORROWS),
-             tap_router live borrowed_count/max_borrows SSE payloads, and the
-             kiosk frontend dynamic maxBorrows contract.
+             calibration warning metadata (Plan 04), tap_router live
+             borrowed_count/max_borrows SSE payloads, and the kiosk frontend
+             dynamic maxBorrows and calibration warning contracts.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_locker_service.py -v
 """
 
+from datetime import date, timedelta
 from pathlib import Path
 
 from smart_locker.auth.session_manager import SessionManager, UserSession
 from smart_locker.auth.tap_router import bind_uid_to_device, handle_insert
-from smart_locker.database.repositories import DeviceRepository, UserRepository
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    TransactionRepository,
+    UserRepository,
+)
 from smart_locker.security.hashing import compute_uid_hmac
-from smart_locker.services.locker_service import LoanOutcome, LockerService
+from smart_locker.services.calibration import (
+    borrow_block_reason,
+    calibration_fields,
+    calibration_info,
+    calibration_warning_message,
+)
+from smart_locker.services.locker_service import (
+    BorrowResult,
+    LoanOutcome,
+    LockerService,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,7 +46,9 @@ def _create_user(db_session, name: str, uid_hmac: str | None = None):
     )
 
 
-def _create_device(db_session, index: int):
+def _create_device(
+    db_session, index: int, calibration_due: date | None = None
+):
     """Create an available test device in slot ``index``."""
     return DeviceRepository.create(
         db_session,
@@ -38,6 +56,7 @@ def _create_device(db_session, index: int):
         device_type="Tool",
         pm_number=f"PM-{index:03d}",
         locker_slot=index,
+        calibration_due=calibration_due,
     )
 
 
@@ -186,3 +205,131 @@ def test_kiosk_frontend_uses_dynamic_max_borrows_contract() -> None:
     assert "while (borrowCountDirty)" in update_count_block
     assert "if (!borrowCountDirty)" in update_count_block
     assert "if (borrowCountPromise) return borrowCountPromise;" not in update_count_block
+
+
+def test_calibration_warning_message_and_single_pass_fields() -> None:
+    """Calibration warning message, block reason, and fields cover all states."""
+    ref = date(2026, 10, 15)
+    overdue_due = ref - timedelta(days=10)
+    due_today = ref
+    due_soon = ref + timedelta(days=5)
+    ok_due = ref + timedelta(days=30)
+
+    for candidate in (overdue_due, due_today, due_soon, ok_due, None):
+        assert borrow_block_reason(candidate, today=ref) is None
+
+    overdue_warn = (
+        f"Warning: Calibration is overdue by 10 day(s) (due {overdue_due.isoformat()})."
+    )
+    due_warn = f"Warning: Calibration is due today ({due_today.isoformat()})."
+    soon_warn = f"Note: Calibration is due in 5 day(s) ({due_soon.isoformat()})."
+
+    assert calibration_warning_message(overdue_due, today=ref) == overdue_warn
+    assert calibration_warning_message(due_today, today=ref) == due_warn
+    assert calibration_warning_message(due_soon, today=ref) == soon_warn
+    assert calibration_warning_message(ok_due, today=ref) is None
+    assert calibration_warning_message(None, today=ref) is None
+
+    assert calibration_fields(overdue_due, today=ref) == {
+        "calibration_state": "overdue",
+        "calibration_days_left": -10,
+        "calibration_warning": overdue_warn,
+    }
+    assert calibration_info(overdue_due, today=ref) == calibration_fields(
+        overdue_due, today=ref
+    )
+
+    assert calibration_fields(due_today, today=ref) == {
+        "calibration_state": "due",
+        "calibration_days_left": 0,
+        "calibration_warning": due_warn,
+    }
+    assert calibration_info(due_today, today=ref) == calibration_fields(
+        due_today, today=ref
+    )
+
+    assert calibration_fields(due_soon, today=ref) == {
+        "calibration_state": "due_soon",
+        "calibration_days_left": 5,
+        "calibration_warning": soon_warn,
+    }
+    assert calibration_fields(ok_due, today=ref) == {
+        "calibration_state": "ok",
+        "calibration_days_left": 30,
+        "calibration_warning": None,
+    }
+    assert calibration_fields(None, today=ref) == {
+        "calibration_state": None,
+        "calibration_days_left": None,
+        "calibration_warning": None,
+    }
+
+
+def test_locker_service_borrows_due_and_overdue_devices_with_warning_metadata(
+    db_session,
+) -> None:
+    """LockerService.borrow_device allows due/overdue devices with warning metadata."""
+    today = date.today()
+    overdue_date = today - timedelta(days=10)
+
+    user = _create_user(db_session, "Calibration Borrower")
+    due_dev = _create_device(db_session, 1, calibration_due=today)
+    overdue_dev = _create_device(db_session, 2, calibration_due=overdue_date)
+    db_session.commit()
+
+    session = UserSession(user=user, timeout_seconds=120)
+
+    due_res = LockerService.borrow_device(db_session, session, due_dev.id)
+    expected_due_warn = f"Warning: Calibration is due today ({today.isoformat()})."
+    assert due_res.success is True
+    assert isinstance(due_res, BorrowResult)
+    assert due_res.device is not None
+    assert due_res.device.id == due_dev.id
+    assert due_res.calibration_state == "due"
+    assert due_res.calibration_warning == expected_due_warn
+    due_txns = TransactionRepository.get_device_history(db_session, due_dev.id)
+    assert len(due_txns) == 1
+    assert due_txns[0].notes == expected_due_warn
+
+    overdue_res = LockerService.borrow_device(db_session, session, overdue_dev.id)
+    expected_overdue_warn = (
+        f"Warning: Calibration is overdue by 10 day(s) (due {overdue_date.isoformat()})."
+    )
+    assert overdue_res.success is True
+    assert isinstance(overdue_res, BorrowResult)
+    assert overdue_res.device is not None
+    assert overdue_res.device.id == overdue_dev.id
+    assert overdue_res.calibration_state == "overdue"
+    assert overdue_res.calibration_warning == expected_overdue_warn
+    overdue_txns = TransactionRepository.get_device_history(
+        db_session, overdue_dev.id
+    )
+    assert len(overdue_txns) == 1
+    assert overdue_txns[0].notes == expected_overdue_warn
+
+
+def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> None:
+    """Kiosk JS and CSS allow borrowing due/overdue devices with a warning CTA."""
+    app_js = (REPO_ROOT / "smart_locker" / "frontend" / "app.js").read_text(
+        encoding="utf-8"
+    )
+    style_css = (REPO_ROOT / "smart_locker" / "frontend" / "style.css").read_text(
+        encoding="utf-8"
+    )
+
+    cal_blocked_block = app_js.split("function calBlocked(")[1].split(
+        "function ", 1
+    )[0]
+    assert "return false" in cal_blocked_block
+    assert "function calWarningText(" in app_js
+
+    open_detail_block = app_js.split("function openDetail(")[1].split(
+        "function closeDetail(", 1
+    )[0]
+    assert "Calibration Due" not in open_detail_block
+    assert "Calibration Overdue" not in open_detail_block
+    assert "Confirm Borrow (Calibration Warning)" in open_detail_block
+    assert "cal-warn" in open_detail_block
+
+    assert ".cal-row-overdue" in style_css
+    assert ".cal-row-due" in style_css

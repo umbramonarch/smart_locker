@@ -208,13 +208,21 @@ def borrow_device(
     Returns:
         dict: ``{"success": bool, "message": str}``.
     """
-    device = DeviceRepository.find_by_id(db, device_id)
+    outcome = LockerService.borrow_device(db, user_session, device_id)
+    device = outcome.device or DeviceRepository.find_by_id(db, device_id)
     device_name = device.name if device else f"Device {device_id}"
 
-    outcome = LockerService.borrow_device(db, user_session, device_id)
-
     if outcome:
-        return {"success": True, "message": f"{device_name} borrowed."}
+        return {
+            "success": True,
+            "message": f"{device_name} borrowed.",
+            "device_id": device.id if device else device_id,
+            "device_name": device_name,
+            "pm_number": device.pm_number if device else None,
+            "locker_slot": device.locker_slot if device else None,
+            "calibration_state": outcome.calibration_state,
+            "calibration_warning": outcome.calibration_warning,
+        }
     refusal = f"Could not borrow {device_name}"
     if outcome.reason:
         refusal += f": {outcome.reason}"
@@ -271,10 +279,9 @@ def transfer_device(
     Returns:
         dict: ``{"success": bool, "message": str}``.
     """
-    device = DeviceRepository.find_by_id(db, device_id)
-    device_name = device.name if device else f"Device {device_id}"
-
     outcome = LockerService.transfer_device(db, user_session, device_id)
+    device = outcome.device or DeviceRepository.find_by_id(db, device_id)
+    device_name = device.name if device else f"Device {device_id}"
 
     if outcome:
         return {"success": True, "message": f"{device_name} transferred to you."}

@@ -1294,15 +1294,16 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,
 `serial_number`, `manufacturer`, `model`, `locker_slot`, `description`,
 `image_path`, `calibration_due`, `calibration_state` (`ok` | `due_soon` | `due` |
-`overdue` | null), `calibration_days_left`, `status`, `borrower_name`, `has_tag`
+`overdue` | null), `calibration_days_left`, `calibration_warning`, `status`, `borrower_name`, `has_tag`
 (bool — no HMAC digest). Device-tag HMAC is never on this payload, the public
 dashboard, or Excel export (export uses Tagged Yes/No). `GET /api/dashboard/devices`
 and `GET /api/dashboard/inventory` carry the same calibration fields.
 
-**Calibration gate:** before the due date the unit shows a badge and borrows
-normally (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14, sets the window).
-On the due date and after, borrow — including a handover — is refused with the
-reason on the refusal message; return always works.
+**Calibration warning:** before the due date the unit shows a due-soon badge and
+borrows normally (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14, sets the window).
+On the due date and after, borrow and handover remain allowed with a prominent
+`calibration_warning` in the UI, API/SSE payloads, and `TransactionLog.notes`;
+return always works.
 
 **The NFC → browser bridge:** the background NFC listener detects a tap and puts an event on
 a queue; `GET /api/events` streams it to the kiosk browser (loopback only), which then runs

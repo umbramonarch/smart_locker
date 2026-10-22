@@ -189,7 +189,7 @@ SSE (extend `connectSSE()` in `app.js`):
 | Event | When |
 |---|---|
 | `auth_success` | `{user, borrowed_count, max_borrows}` |
-| `device_action` | `{success, action: "borrow"\|"return"\|"refused", message, device_id, device_name, locker_slot, borrowed_count?, max_borrows?}` |
+| `device_action` | `{success, action: "borrow"\|"return"\|"refused", message, device_id, device_name, pm_number, locker_slot, borrowed_count?, max_borrows?, calibration_state?, calibration_warning?}` |
 | `device_tag_idle` | Bound **available** tag at idle (borrow still needs a work card) |
 | `unknown_tag` | Unknown UID while logged in |
 | `tag_bind_success` / `tag_bind_failed` | Admin bind window |

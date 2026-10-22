@@ -1063,6 +1063,19 @@ body::after {
 .meta-value.cal-due_soon { color: var(--warning); }
 .meta-value.cal-due      { color: var(--danger); }
 .meta-value.cal-overdue  { color: var(--danger); }
+.detail-meta-row.cal-row-due_soon {
+  background: rgba(245,158,11,0.08);
+  border: 1px solid rgba(245,158,11,0.28);
+  border-radius: 8px;
+  padding: 0.4rem 0.65rem;
+}
+.detail-meta-row.cal-row-due,
+.detail-meta-row.cal-row-overdue {
+  background: rgba(239,68,68,0.12);
+  border: 1px solid rgba(239,68,68,0.38);
+  border-radius: 8px;
+  padding: 0.4rem 0.65rem;
+}
 
 .card-body { padding: 0.9rem 1rem 1.1rem; }
 .card-name {
@@ -1225,6 +1238,7 @@ body::after {
 .confirm-btn:active        { transform: scale(0.97); }
 .confirm-btn.do-borrow     { background: var(--success); color: #fff; box-shadow: 0 8px 28px rgba(34,197,94,0.28); }
 .confirm-btn.do-borrow:hover  { transform: translateY(-2px); box-shadow: 0 14px 40px rgba(34,197,94,0.38); }
+.confirm-btn.do-borrow.cal-warn { border: 1px solid rgba(245,158,11,0.55); }
 .confirm-btn.do-return     { background: var(--info); color: #fff; box-shadow: 0 8px 28px rgba(0,212,255,0.28); }
 .confirm-btn.do-return:hover  { transform: translateY(-2px); box-shadow: 0 14px 40px rgba(0,212,255,0.38); }
 .confirm-btn.disabled      { background: var(--surface-2); color: var(--text-muted); cursor: not-allowed; box-shadow: none; }

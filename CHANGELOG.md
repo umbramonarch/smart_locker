@@ -28,6 +28,7 @@ Work on `main` after the `v0.2.0` tag. Merging to `main` is not a release; the n
 
 ### Changed
 
+- Devices with calibration due today or overdue can now be borrowed and transferred with a prominent calibration warning (`calibration_warning` and `calibration_state` in API/SSE payloads and `TransactionLog.notes`) instead of being blocked.
 - Split the monolithic API router into focused domain route modules (`smart_locker/api/kiosk_routes.py`, `admin_routes.py`, `dashboard_routes.py`, `system_routes.py`, `schemas.py`, `deps.py`) and extracted pure identifier/date helpers into `smart_locker/domain/` (`identifiers.py`, `dates.py`) while preserving `smart_locker.api.routes` and `smart_locker.sync.source_import` re-exports.
 - Centralized runtime configuration getters in `config/settings.py` that read `os.environ` at call time across `LockerService`, `SessionManager`, `PendingTagBind`, slot-request schemas, and `GET /api/config`; on the appliance, `os.environ` is populated once at import by `load_dotenv()`, so edits to `.env` still require a `smart-locker` service restart to take effect.
 
