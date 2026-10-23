@@ -39,8 +39,18 @@ class UserRepository:
     """
 
     @staticmethod
-    def find_by_uid_hmac(session: Session, uid_hmac: str) -> User | None:
-        """O(1) indexed lookup by HMAC of card UID."""
+    def find_by_uid_hmac(session: Session, uid_hmac: str | None) -> User | None:
+        """O(1) indexed lookup by HMAC of card UID.
+
+        Args:
+            session: Active database session.
+            uid_hmac: HMAC-SHA256 digest of the card UID, or None (cardless).
+
+        Returns:
+            User object or None if no card carries this HMAC.
+        """
+        if not uid_hmac:
+            return None
         stmt = select(User).where(User.uid_hmac == uid_hmac)
         return session.execute(stmt).scalar_one_or_none()
 
@@ -61,17 +71,21 @@ class UserRepository:
     def create(
         session: Session,
         display_name: str,
-        uid_hmac: str,
-        encrypted_card_uid: str,
+        uid_hmac: str | None = None,
+        encrypted_card_uid: str | None = None,
         role: str = "user",
     ) -> User:
         """Create and persist a new user.
 
+        ``uid_hmac``/``encrypted_card_uid`` may be None to create a cardless
+        ("pending card") user — later claimed via :meth:`bind_card` when the
+        person taps their physical NFC card.
+
         Args:
             session: Active database session.
             display_name: User's display name.
-            uid_hmac: HMAC-SHA256 digest of the card UID.
-            encrypted_card_uid: AES-256-GCM encrypted card UID.
+            uid_hmac: HMAC-SHA256 digest of the card UID; None for cardless.
+            encrypted_card_uid: AES-256-GCM encrypted card UID; None for cardless.
             role: User role — "user" or "admin".
 
         Returns:
@@ -88,6 +102,34 @@ class UserRepository:
         session.add(user)
         session.flush()
         logger.info("Created user: %s (id=%d)", display_name, user.id)
+        return user
+
+    @staticmethod
+    def bind_card(
+        session: Session,
+        user: User,
+        uid_hmac: str,
+        encrypted_card_uid: str,
+    ) -> User:
+        """Bind physical NFC card credentials onto an existing (cardless) user row.
+
+        Preserves ``user.id`` so all ``devices.current_borrower_id`` foreign keys
+        already pointing to this user remain intact.
+
+        Args:
+            session: Active database session.
+            user: Existing User row to update.
+            uid_hmac: HMAC-SHA256 digest of the card UID.
+            encrypted_card_uid: AES-256-GCM encrypted card UID.
+
+        Returns:
+            The updated User object.
+        """
+        user.uid_hmac = uid_hmac
+        user.encrypted_card_uid = encrypted_card_uid
+        user.is_active = True
+        session.flush()
+        logger.info("Bound card to existing user: %s (id=%d)", user.display_name, user.id)
         return user
 
     @staticmethod
@@ -122,16 +164,31 @@ class UserRepository:
 
     @staticmethod
     def get_active_display_names(session: Session) -> set[str]:
-        """Return the lowercased display names of all active users.
+        """Return lowercased names of active users who already have a card.
+
+        Cardless users (``uid_hmac IS NULL``) are excluded so they remain
+        available for self-registration at the kiosk.
 
         Args:
             session: Active database session.
 
         Returns:
-            Set of ``display_name.lower()`` for users with ``is_active``.
+            Set of ``display_name.lower()`` for active users with a bound card.
         """
-        stmt = select(User.display_name).where(User.is_active.is_(True))
+        stmt = select(User.display_name).where(
+            User.is_active.is_(True), User.uid_hmac.is_not(None)
+        )
         return {name.lower() for name in session.execute(stmt).scalars()}
+
+    @staticmethod
+    def get_cardless_active_display_names(session: Session) -> list[str]:
+        """Return display names of active users who do not have a card bound yet."""
+        stmt = (
+            select(User.display_name)
+            .where(User.is_active.is_(True), User.uid_hmac.is_(None))
+            .order_by(User.display_name)
+        )
+        return list(session.execute(stmt).scalars().all())
 
     @staticmethod
     def find_first_active_admin(session: Session) -> User | None:
@@ -300,6 +357,30 @@ class DeviceRepository:
             Device.current_borrower_id == user_id,
         )
         return session.execute(stmt).scalar_one()
+
+    @staticmethod
+    def count_borrowed_by_users(session: Session) -> dict[int, int]:
+        """Return a mapping of ``{user_id: borrowed_device_count}`` in one query.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Dict mapping borrower user_id to active BORROWED device count.
+        """
+        stmt = (
+            select(Device.current_borrower_id, func.count())
+            .where(
+                Device.status == DeviceStatus.BORROWED,
+                Device.current_borrower_id.is_not(None),
+            )
+            .group_by(Device.current_borrower_id)
+        )
+        return {
+            int(uid): int(cnt)
+            for uid, cnt in session.execute(stmt).all()
+            if uid is not None
+        }
 
     @staticmethod
     def create(
@@ -600,6 +681,40 @@ class DeviceRepository:
             for pm_number in session.execute(stmt).scalars()
             if pm_number
         }
+
+    @staticmethod
+    def get_locker_location_map(session: Session) -> dict[str, str]:
+        """Return ``{pm_match_key(pm_number): location_text}`` for active locker rows.
+
+        Used by the dashboard Inventory endpoint to overlay live SQLite borrower
+        or in-locker state onto catalog rows without waiting for background Excel
+        write-back. Maintenance rows are omitted so their Excel Location cell is
+        preserved unchanged.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Dict mapping normalized PM key to borrower display name or in-locker token.
+        """
+        from config.settings import in_locker_token
+
+        token = in_locker_token()
+        stmt = (
+            select(Device)
+            .options(selectinload(Device.current_borrower))
+            .where(Device.status != DeviceStatus.MAINTENANCE)
+        )
+        out: dict[str, str] = {}
+        for d in session.execute(stmt).scalars().all():
+            key = pm_match_key(d.pm_number)
+            if not key:
+                continue
+            if d.status == DeviceStatus.BORROWED and d.current_borrower is not None:
+                out[key] = d.current_borrower.display_name
+            else:
+                out[key] = token
+        return out
 
 
 class TransactionRepository:

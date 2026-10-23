@@ -90,13 +90,13 @@ class AdminUserInfo:
 
     Returned only to users with the ADMIN role. The ``card_uid`` field
     contains the raw NFC card UID hex string decrypted from AES-256-GCM
-    storage.
+    storage, or None for cardless ("pending card") users.
     """
 
     id: int
     display_name: str
     role: str
-    card_uid: str  # Decrypted raw UID hex
+    card_uid: str | None  # Decrypted raw UID hex; None for cardless users
 
 
 class UserService:
@@ -119,7 +119,7 @@ class UserService:
         card_uid_hex: str,
         role: str = "user",
     ) -> User:
-        """Enroll a new user with encrypted card UID and HMAC.
+        """Enroll a user with encrypted card UID and HMAC.
 
         The UID is canonicalised (upper-cased, surrounding whitespace stripped)
         at this boundary so the *stored ciphertext* matches the HMAC fingerprint
@@ -129,6 +129,11 @@ class UserService:
         reports uppercase hex already; this makes every enrollment path (reader,
         ``--uid`` CLI, self-registration) consistent.
 
+        If an existing user already holds this display name, that row is claimed
+        instead of creating a new one: a cardless ("pending card") user gets the
+        card bound onto the existing row (preserving its id and device loans),
+        while a user who already has a card is rejected.
+
         Args:
             db_session: Active database session.
             display_name: User's display name.
@@ -136,18 +141,37 @@ class UserService:
             role: "user" or "admin".
 
         Returns:
-            Created User object.
+            Created (or card-bound) User object.
 
         Raises:
             ValueError: If the UID HMAC is already bound to a device sticker.
+            DuplicateDisplayName: The name belongs to a user who already has a
+                card registered.
         """
         card_uid_hex = card_uid_hex.upper().strip()
         uid_hmac = compute_uid_hmac(card_uid_hex, self._hmac_key)
         if DeviceRepository.find_by_tag_hmac(db_session, uid_hmac) is not None:
             logger.warning("Enrollment rejected: UID is already a device tag.")
             raise ValueError("This tag is already bound to a device.")
-        encrypted_uid = encrypt(card_uid_hex, self._enc_key)
 
+        existing = UserRepository.find_by_display_name(db_session, display_name)
+        if existing is not None:
+            if existing.uid_hmac is not None:
+                raise DuplicateDisplayName(
+                    f"The name '{existing.display_name}' already has a card registered."
+                )
+            encrypted_uid = encrypt(card_uid_hex, self._enc_key)
+            user = UserRepository.bind_card(
+                db_session, existing, uid_hmac, encrypted_uid
+            )
+            logger.info(
+                "Card bound to existing cardless user: %s (role=%s)",
+                existing.display_name,
+                existing.role.value,
+            )
+            return user
+
+        encrypted_uid = encrypt(card_uid_hex, self._enc_key)
         user = UserRepository.create(
             db_session,
             display_name=display_name,
@@ -210,7 +234,11 @@ class UserService:
         if user is None:
             return None
 
-        decrypted_uid = decrypt(user.encrypted_card_uid, self._enc_key)
+        decrypted_uid = (
+            decrypt(user.encrypted_card_uid, self._enc_key)
+            if user.encrypted_card_uid
+            else None
+        )
 
         return AdminUserInfo(
             id=user.id,
@@ -245,21 +273,33 @@ class UserService:
 
     @staticmethod
     def get_available_registrants(session: Session) -> list[str]:
-        """Return registrant names that have no active user yet.
+        """Return registrant names available for self-registration.
+
+        Excludes only active users who already have an NFC card bound. Active
+        cardless ("pending card") users are appended so they can claim their row
+        at the kiosk, deduplicated case-insensitively against the registrants.
 
         Args:
             session: Active database session.
 
         Returns:
-            Registrant display names, in repository order, excluding any name
-            already held by an active user (case-insensitive).
+            Registrant display names (repository order) plus cardless active
+            user names not already listed.
         """
         registered_lower = UserRepository.get_active_display_names(session)
-        return [
-            r.display_name
-            for r in RegistrantRepository.get_all(session)
-            if r.display_name.lower() not in registered_lower
-        ]
+        seen: set[str] = set()
+        names: list[str] = []
+        for r in RegistrantRepository.get_all(session):
+            low = r.display_name.lower()
+            if low not in registered_lower and low not in seen:
+                seen.add(low)
+                names.append(r.display_name)
+        for cardless_name in UserRepository.get_cardless_active_display_names(session):
+            low = cardless_name.lower()
+            if low not in registered_lower and low not in seen:
+                seen.add(low)
+                names.append(cardless_name)
+        return names
 
     @staticmethod
     def validate_display_name(display_name: str) -> str:
@@ -283,20 +323,28 @@ class UserService:
     def validate_new_user_display_name(session: Session, display_name: str) -> str:
         """Validate the name for a new enrollment against all existing users.
 
+        A name held by a user who already has a card is rejected — active or
+        not. A name held only by a cardless ("pending card") user is allowed
+        and the existing row's canonical display name is returned so dashboard
+        enrollment claims that row instead of creating a duplicate.
+
         Args:
             session: Active database session.
             display_name: Raw name from the request.
 
         Returns:
-            The trimmed name.
+            The trimmed name (or the existing cardless user's display name).
 
         Raises:
             InvalidDisplayName: Name is empty or longer than 100 characters.
-            DuplicateDisplayName: Any user, active or not, already has it.
+            DuplicateDisplayName: A user with a card already has this name.
         """
         name = UserService.validate_display_name(display_name)
-        if UserRepository.display_name_exists(session, name):
+        existing = UserRepository.find_by_display_name(session, name)
+        if existing is not None and existing.uid_hmac is not None:
             raise DuplicateDisplayName(f"The name '{name}' is already used.")
+        if existing is not None and existing.uid_hmac is None:
+            return existing.display_name
         return name
 
     @staticmethod

@@ -1,7 +1,10 @@
 """
 File: test_user_service.py
 Description: Unit tests for the admin user operations in UserService (list,
-             rename, role change, deactivate, registrants, first admin).
+             rename, role change, deactivate, registrants, first admin) plus
+             the cardless ("Pending Card") flows of Plan 06: admin info without
+             a card, registrant visibility, name validation, in-place card
+             claiming during enrollment, and the loan guard on deactivation.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_user_service.py -v
 """
@@ -14,6 +17,8 @@ from smart_locker.database.repositories import (
     RegistrantRepository,
     UserRepository,
 )
+from smart_locker.security.encryption import decrypt
+from smart_locker.security.hashing import compute_uid_hmac
 from smart_locker.services import user_service
 from smart_locker.services.locker_service import USER_STATE_LOCK
 from smart_locker.services.user_service import (
@@ -24,6 +29,9 @@ from smart_locker.services.user_service import (
     UserNotFound,
     UserService,
 )
+
+# A raw card UID hex like a reader would report for one physical NFC card.
+CARD_UID = "04AABBCCDDEE"
 
 
 @pytest.fixture()
@@ -45,6 +53,14 @@ def _user(db, name, role="user", active=True):
         encrypted_card_uid=f"enc-{name}",
         role=role,
     )
+    user.is_active = active
+    db.flush()
+    return user
+
+
+def _cardless(db, name, active=True):
+    """Create a cardless ("Pending Card") row like an admin owner edit does."""
+    user = UserRepository.create(db, display_name=name)
     user.is_active = active
     db.flush()
     return user
@@ -225,3 +241,106 @@ class TestDeactivateUser:
         user = _user(db_session, "Plain")
         UserService.deactivate_user(db_session, user.id)
         assert held == [(True, True)]
+
+
+class TestCardlessUsers:
+    """Cardless ("Pending Card") rows created by admin owner edits (Plan 06)."""
+
+    def test_admin_info_for_cardless_user_has_no_card_uid(
+        self, db_session, enc_key, hmac_key
+    ):
+        """get_admin_user_info on a cardless row yields card_uid=None, not a crash."""
+        cardless = _cardless(db_session, "Vacation Colleague")
+        admin = _user(db_session, "Boss", role="admin")
+        svc = UserService(enc_key, hmac_key)
+        svc.enroll_user(db_session, "Carded User", CARD_UID)
+
+        info = svc.get_admin_user_info(db_session, cardless.id, admin)
+        assert info is not None
+        assert info.id == cardless.id
+        assert info.display_name == "Vacation Colleague"
+        assert info.role == UserRole.USER.value
+        assert info.card_uid is None
+
+        # Contrast: a card-carrying user still gets the decrypted UID.
+        carded = UserRepository.find_by_display_name(db_session, "Carded User")
+        assert svc.get_admin_user_info(db_session, carded.id, admin).card_uid == CARD_UID
+
+    def test_get_available_registrants_keeps_active_cardless_users(self, db_session):
+        """Cardless rows stay claimable at the kiosk; card-carrying rows do not."""
+        RegistrantRepository.add_names(db_session, {"Bob", "Carol"})
+        _user(db_session, "carol")                     # active + card -> excluded
+        _cardless(db_session, "Dana")                   # cardless, not a registrant -> kept
+        _cardless(db_session, "Bob")                    # cardless + registrant -> kept once
+        _cardless(db_session, "Dormant", active=False)  # inactive -> excluded
+
+        assert UserService.get_available_registrants(db_session) == ["Bob", "Dana"]
+
+    def test_validate_new_user_display_name_allows_cardless_user(self, db_session):
+        """A name held only by a cardless row is allowed; canonical name returns."""
+        cardless = _cardless(db_session, "Vacation Colleague")
+
+        name = UserService.validate_new_user_display_name(
+            db_session, "  vacation COLLEAGUE  "
+        )
+
+        assert name == "Vacation Colleague" == cardless.display_name
+
+    def test_validate_new_user_display_name_rejects_user_with_a_card(self, db_session):
+        """A name held by a card-carrying user is refused."""
+        _user(db_session, "Carded")
+
+        with pytest.raises(DuplicateDisplayName, match="already used"):
+            UserService.validate_new_user_display_name(db_session, "CARDED")
+
+    def test_enroll_user_claims_cardless_row_in_place(
+        self, db_session, enc_key, hmac_key
+    ):
+        """Enrollment binds the card onto the existing row, keeping id and loans."""
+        cardless = _cardless(db_session, "Vacation Colleague")
+        borrowed = _borrow(db_session, cardless)
+        original_id = cardless.id
+        svc = UserService(enc_key, hmac_key)
+
+        user = svc.enroll_user(db_session, "Vacation Colleague", CARD_UID)
+
+        assert user.id == original_id
+        assert user.is_active is True
+        assert user.uid_hmac == compute_uid_hmac(CARD_UID, hmac_key)
+        assert decrypt(user.encrypted_card_uid, enc_key) == CARD_UID
+        # The row was claimed, not duplicated.
+        assert len(UserRepository.list_all(db_session)) == 1
+        assert (
+            UserRepository.find_by_uid_hmac(
+                db_session, compute_uid_hmac(CARD_UID, hmac_key)
+            ).id
+            == original_id
+        )
+
+        # The admin-assigned loan still points at the same (now card-bound) row.
+        db_session.expire_all()
+        device = DeviceRepository.find_by_id(db_session, borrowed.id)
+        assert device.current_borrower_id == original_id
+        assert device.status == DeviceStatus.BORROWED
+
+    def test_enroll_user_rejects_user_who_already_has_a_card(
+        self, db_session, enc_key, hmac_key
+    ):
+        """A second card never duplicates a card-carrying user's row."""
+        _user(db_session, "Carded")
+        svc = UserService(enc_key, hmac_key)
+
+        with pytest.raises(DuplicateDisplayName, match="already has a card registered"):
+            svc.enroll_user(db_session, "Carded", CARD_UID)
+
+        assert len(UserRepository.list_all(db_session)) == 1
+
+    def test_deactivate_cardless_user_with_active_loan_refused(self, db_session):
+        """A pending-card holder's assigned device blocks soft removal."""
+        cardless = _cardless(db_session, "Vacation Colleague")
+        _borrow(db_session, cardless)
+
+        with pytest.raises(ActiveLoanExists, match="Return borrowed devices first"):
+            UserService.deactivate_user(db_session, cardless.id)
+
+        assert cardless.is_active is True

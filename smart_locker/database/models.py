@@ -77,6 +77,11 @@ class User(Base):
     lookups during authentication) and an AES-256-GCM encrypted copy of the
     raw UID (accessible only to admins). The ``is_active`` flag allows soft
     deactivation without deleting transaction history.
+
+    ``uid_hmac`` and ``encrypted_card_uid`` are nullable to support cardless
+    ("pending card") users — created when an admin assigns a device to a
+    colleague who has not yet registered their physical NFC card. Both fields
+    are backfilled once the user taps their card at the kiosk.
     """
 
     __tablename__ = "users"
@@ -88,11 +93,13 @@ class User(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
-    # HMAC-SHA256 of card UID — indexed for O(1) lookup
-    uid_hmac: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # HMAC-SHA256 of card UID — indexed for O(1) lookup. Nullable for
+    # cardless ("pending card") users until they tap their NFC card.
+    uid_hmac: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
 
-    # AES-256-GCM encrypted card UID — admin-only access
-    encrypted_card_uid: Mapped[str] = mapped_column(Text, nullable=False)
+    # AES-256-GCM encrypted card UID — admin-only access. Nullable for
+    # cardless ("pending card") users.
+    encrypted_card_uid: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

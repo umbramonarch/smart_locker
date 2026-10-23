@@ -1,12 +1,13 @@
 """
 File: owner_edit.py
-Description: Public dashboard owner change on Inventory. Writes
-             the Location cell in the catalog Excel for PMs that are not
-             locker devices. Never inserts a locker row. Locker PMs are
-             refused — borrow and return stay on the kiosk.
+Description: SQLite-first owner/borrower editing for locker devices and
+             Excel-only Location editing for non-locker catalog PMs.
+             Locker PMs update SQLite first (auto-creating a cardless user
+             when needed and logging borrow/return transactions) and mirror
+             Location to the catalog Excel.
 Project: smart_locker/services
-Notes: POST /api/dashboard/owner is public like every dashboard endpoint.
-       This module is the Excel write.
+Notes: Used by both POST /api/dashboard/owner and
+       POST /api/admin/devices/{device_id}/owner.
 """
 
 from __future__ import annotations
@@ -18,12 +19,19 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from config.settings import in_locker_token
+from smart_locker.database.models import Device, DeviceStatus
 from smart_locker.database.repositories import (
     DeviceRepository,
     RegistrantRepository,
+    TransactionRepository,
     UserRepository,
 )
-from smart_locker.sync.location_writeback import write_location_value
+from smart_locker.services.locker_service import USER_STATE_LOCK
+from smart_locker.sync.location_writeback import (
+    schedule_write_location,
+    write_location_value,
+)
+from smart_locker.sync.source_import import is_in_locker_location
 
 logger = logging.getLogger(__name__)
 
@@ -41,20 +49,31 @@ class UnknownPm(OwnerEditError):
 
 
 class InvalidOwnerRequest(OwnerEditError):
-    """PM number was empty."""
+    """PM number was empty or owner name was invalid."""
 
 
 class LockerOwned(OwnerEditError):
-    """This PM is a locker device; owner is set at the kiosk."""
+    """Kept for backwards import compatibility; locker PMs are now supported."""
 
 
 @dataclass(frozen=True)
 class OwnerEditResult:
-    """Outcome of one dashboard owner change."""
+    """Outcome of one dashboard or admin owner change."""
 
     pm_number: str
     owner: str
     locker: bool
+    device_id: int | None = None
+    status: str | None = None
+
+
+def _is_return_to_locker(name: str) -> bool:
+    """Return True when ``name`` clears the borrower and marks the device available."""
+    if not name:
+        return True
+    if name.lower() in {"available", "in locker"}:
+        return True
+    return is_in_locker_location(name)
 
 
 def owner_choices(session: Session) -> list[str]:
@@ -90,42 +109,188 @@ def owner_choices(session: Session) -> list[str]:
     return names
 
 
+def _apply_locker_owner_sqlite(
+    session: Session,
+    device: Device,
+    name: str,
+    *,
+    performed_by_id: int | None = None,
+) -> tuple[str, str]:
+    """Mutate and commit SQLite state for a locker device owner change.
+
+    Returns:
+        tuple[str, str]: ``(effective_owner, excel_location)``.
+    """
+    with USER_STATE_LOCK:
+        if _is_return_to_locker(name):
+            if (
+                device.status == DeviceStatus.BORROWED
+                and device.current_borrower_id is not None
+            ):
+                TransactionRepository.log_return(
+                    session,
+                    device.current_borrower_id,
+                    device.id,
+                    notes="returned to locker via admin",
+                    performed_by_id=performed_by_id,
+                )
+            DeviceRepository.return_device(session, device)
+            effective_owner = ""
+            excel_location = in_locker_token()
+        else:
+            user = UserRepository.find_by_display_name(session, name)
+            if user is None:
+                user = UserRepository.create(
+                    session,
+                    display_name=name,
+                    uid_hmac=None,
+                    encrypted_card_uid=None,
+                    role="user",
+                )
+            elif not user.is_active:
+                user.is_active = True
+                session.flush()
+
+            if (
+                device.status != DeviceStatus.BORROWED
+                or device.current_borrower_id != user.id
+            ):
+                if (
+                    device.status == DeviceStatus.BORROWED
+                    and device.current_borrower_id is not None
+                    and device.current_borrower_id != user.id
+                ):
+                    TransactionRepository.log_return(
+                        session,
+                        device.current_borrower_id,
+                        device.id,
+                        notes="owner changed via admin",
+                        performed_by_id=performed_by_id,
+                    )
+                DeviceRepository.borrow(session, device, user.id)
+                TransactionRepository.log_borrow(
+                    session,
+                    user.id,
+                    device.id,
+                    notes="assigned via admin",
+                )
+            effective_owner = user.display_name
+            excel_location = user.display_name
+
+        session.flush()
+        try:
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+
+    return effective_owner, excel_location
+
+
+def _mirror_locker_location(
+    source_path: str | Path,
+    pm_number: str,
+    excel_location: str,
+) -> None:
+    """Mirror a committed locker Location to Excel with scheduled retry fallback."""
+    path = (
+        Path(source_path)
+        if source_path and str(source_path).strip()
+        else None
+    )
+    if path is not None:
+        written = write_location_value(path, pm_number, excel_location)
+        if written.error:
+            logger.warning(
+                "Locker owner SQLite committed for %s, but Excel write-back reported %s; scheduling retry.",
+                pm_number,
+                written.error,
+            )
+            schedule_write_location()
+    else:
+        schedule_write_location()
+
+
+def _set_locker_device_owner(
+    session: Session,
+    source_path: str | Path,
+    device: Device,
+    name: str,
+    *,
+    performed_by_id: int | None = None,
+) -> OwnerEditResult:
+    """Update SQLite owner for a locker device and mirror Location to Excel."""
+    effective_owner, excel_location = _apply_locker_owner_sqlite(
+        session,
+        device,
+        name,
+        performed_by_id=performed_by_id,
+    )
+    _mirror_locker_location(source_path, device.pm_number, excel_location)
+
+    logger.info(
+        "Locker owner updated: %s -> %s (status=%s).",
+        device.pm_number,
+        effective_owner or in_locker_token(),
+        device.status.value,
+    )
+    return OwnerEditResult(
+        pm_number=device.pm_number,
+        owner=effective_owner,
+        locker=True,
+        device_id=device.id,
+        status=device.status.value,
+    )
+
+
 def set_owner(
     session: Session,
     source_path: str | Path,
     pm_number: str,
     owner: str,
+    *,
+    performed_by_id: int | None = None,
 ) -> OwnerEditResult:
-    """Change Location for one non-locker PM in Excel only.
+    """Change owner / Location for a locker device (SQLite-first) or catalog PM (Excel).
 
     Args:
-        session: Active database session (caller commits).
+        session: Active database session.
         source_path: Path to ``device-list.xlsx``.
-        pm_number: Equipment number to match in Excel.
-        owner: New owner / location text (registered user, registrant, or free text).
+        pm_number: Equipment number to match in SQLite and/or Excel.
+        owner: New owner / location text (registered user, registrant, free text,
+               or blank / ``"Locker"`` to return a locker device to available).
+        performed_by_id: Optional admin user id performing the change.
 
     Returns:
-        OwnerEditResult (``locker`` is always False on success).
+        OwnerEditResult (``locker=True`` for locker devices, ``False`` for catalog-only).
 
     Raises:
-        InvalidOwnerRequest: Empty PM number.
-        LockerOwned: PM is already a locker device.
-        CatalogUnavailable: Workbook missing, locked, or unreadable.
-        UnknownPm: PM is not in the catalog sheet.
+        InvalidOwnerRequest: Empty PM number or owner name over 100 characters.
+        CatalogUnavailable: Non-locker PM when workbook is missing, locked, or unreadable.
+        UnknownPm: Non-locker PM is not in the catalog sheet.
     """
     pm = (pm_number or "").strip()
     if not pm:
         raise InvalidOwnerRequest("PM number is required.")
     name = (owner or "").strip()
+    if len(name) > 100:
+        raise InvalidOwnerRequest(
+            "Owner name must be 100 characters or fewer."
+        )
+
+    device = DeviceRepository.find_by_pm(session, pm)
+    if device is not None:
+        return _set_locker_device_owner(
+            session,
+            source_path,
+            device,
+            name,
+            performed_by_id=performed_by_id,
+        )
 
     path = Path(source_path) if source_path else None
     if path is None or not str(source_path).strip():
         raise CatalogUnavailable("Catalog Excel is not configured.")
-
-    if DeviceRepository.find_by_pm(session, pm) is not None:
-        raise LockerOwned(
-            "This device is in the locker. Change owner at the kiosk."
-        )
 
     written = write_location_value(path, pm, name)
     if written.error:

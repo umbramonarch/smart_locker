@@ -95,9 +95,15 @@ class KioskDisplayBody(BaseModel):
 
 
 class OwnerEditBody(BaseModel):
-    """Dashboard owner change for one non-locker catalog PM."""
+    """Dashboard owner change for one catalog or locker PM."""
 
     pm_number: str = Field(..., min_length=1, max_length=50)
+    owner: str = Field("", max_length=100)
+
+
+class SetOwnerRequest(BaseModel):
+    """Admin change of the borrower / owner on an existing locker device."""
+
     owner: str = Field("", max_length=100)
 
 

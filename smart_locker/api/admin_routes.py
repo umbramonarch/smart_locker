@@ -37,7 +37,12 @@ from smart_locker.api.deps import (
     require_loopback,
     require_session,
 )
-from smart_locker.api.schemas import RegisterDeviceRequest, RegisterRequest, SetSlotRequest
+from smart_locker.api.schemas import (
+    RegisterDeviceRequest,
+    RegisterRequest,
+    SetOwnerRequest,
+    SetSlotRequest,
+)
 from smart_locker.auth.session_manager import UserSession
 from smart_locker.database.models import UserRole
 from smart_locker.database.repositories import DeviceRepository
@@ -52,6 +57,7 @@ from smart_locker.services.device_registration import (
     UnknownPm as DeviceUnknownPm,
     set_locker_slot,
 )
+from smart_locker.services.owner_edit import InvalidOwnerRequest, set_owner
 from smart_locker.services.user_service import UserService
 from smart_locker.sync import sync_status
 
@@ -383,6 +389,74 @@ def set_device_slot(
         user_session.user.display_name,
     )
     return {"success": True, "locker_slot": device.locker_slot}
+
+
+@router.post("/api/admin/devices/{device_id}/owner")
+def set_device_owner(
+    device_id: int,
+    body: SetOwnerRequest,
+    db: Session = Depends(get_db),
+    user_session: UserSession = Depends(require_session),
+) -> dict[str, Any]:
+    """Assign or clear the borrower / owner of a locker device (admin).
+
+    Updates SQLite as the primary source of truth (creating a cardless
+    user row if the named person has not registered their NFC card yet)
+    and mirrors the Location cell to the catalog Excel workbook.
+
+    Args:
+        device_id: Primary key of the locker device.
+        body: New owner display name, or blank / ``"Locker"`` to mark available.
+        db: Database session (injected by ``get_db``).
+        user_session: The active admin session (injected by ``require_session``).
+
+    Returns:
+        dict: ``success``, ``device_id``, ``pm_number``, ``owner``,
+              ``locker``, ``status``, ``borrower_name``.
+
+    Raises:
+        HTTPException: 403 if not admin, 404 if device missing, 400 if invalid.
+    """
+    from config.settings import SOURCE_EXCEL_PATH
+
+    _require_admin(user_session)
+
+    device = DeviceRepository.find_by_id(db, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found.")
+
+    try:
+        result = set_owner(
+            db,
+            SOURCE_EXCEL_PATH,
+            device.pm_number,
+            body.owner,
+            performed_by_id=user_session.user.id,
+        )
+    except InvalidOwnerRequest as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    if result.locker and ctx_module.context is not None:
+        ctx_module.context.broadcast_sse(
+            {
+                "event": "device_updated",
+                "device_id": result.device_id,
+                "pm_number": result.pm_number,
+                "status": result.status,
+                "owner": result.owner,
+            }
+        )
+
+    db.refresh(device)
+    return {
+        "success": True,
+        "device_id": device.id,
+        "pm_number": result.pm_number,
+        "owner": result.owner,
+        "locker": result.locker,
+        "status": device.status.value,
+        "borrower_name": result.owner or None,
+    }
 
 
 @router.post("/api/admin/devices/{device_id}/bind-tag")

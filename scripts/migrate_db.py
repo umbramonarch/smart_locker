@@ -3,9 +3,11 @@ File: migrate_db.py
 Description: Database migration script. Adds columns and tables introduced after
              the initial schema. Handles column additions (locker_slot,
              description, image_path, pm_number, manufacturer, model, barcode,
-             calibration_due, tag_hmac) and table creation (registrants for
-             self-service registration name list). Safe to run multiple times
-             — skips columns, indexes, and tables that already exist.
+             calibration_due, tag_hmac), table creation (registrants for
+             self-service registration name list), and the users table rebuild
+             that makes uid_hmac / encrypted_card_uid nullable to support
+             cardless ("pending card") users. Safe to run multiple times
+             — skips columns, indexes, tables, and already-nullable columns.
 Project: smart_locker/scripts
 Notes: Usage: python -m scripts.migrate_db
        Uses raw SQLite PRAGMA introspection, not SQLAlchemy Alembic.
@@ -36,6 +38,22 @@ def _column_exists(cursor: sqlite3.Cursor, table: str, column: str) -> bool:
     """
     cursor.execute(f"PRAGMA table_info({table})")
     return any(row[1] == column for row in cursor.fetchall())
+
+
+def _column_is_not_null(cursor: sqlite3.Cursor, table: str, column: str) -> bool:
+    """Return True when ``table.column`` currently has a NOT NULL constraint.
+
+    Args:
+        cursor: An open SQLite cursor.
+        table: Table name to inspect.
+        column: Column name to inspect.
+
+    Returns:
+        True if the column exists and its ``notnull`` flag is non-zero.
+    """
+    cursor.execute(f"PRAGMA table_info({table})")
+    # Rows: (cid, name, type, notnull, dflt_value, pk)
+    return any(row[1] == column and bool(row[3]) for row in cursor.fetchall())
 
 
 def _table_exists(cursor: sqlite3.Cursor, table_name: str) -> bool:
@@ -95,11 +113,14 @@ def _index_is_unique(cursor: sqlite3.Cursor, table: str, index_name: str) -> boo
 
 
 def migrate() -> None:
-    """Apply pending column migrations to the Smart Locker database.
+    """Apply pending schema migrations to the Smart Locker database.
 
     Iterates over a list of (table, column, type) tuples and adds each
-    column via ALTER TABLE if it does not already exist. Safe to run
-    multiple times — existing columns are skipped.
+    column via ALTER TABLE if it does not already exist, creates missing
+    tables and indexes, and rebuilds the ``users`` table when its card
+    columns still carry a NOT NULL constraint (cardless-user support).
+    Safe to run multiple times — existing/already-migrated objects are
+    skipped.
 
     Returns:
         None. Progress is printed to stdout.
@@ -187,6 +208,63 @@ def migrate() -> None:
             )
         """)
         print("  CREATE registrants table")
+
+    # --- Table rebuild: users (cardless "pending card" support) ---
+    # Legacy schemas enforce NOT NULL on uid_hmac / encrypted_card_uid, which
+    # blocks cardless users (an admin assigns a device to a colleague before
+    # the colleague has tapped their NFC card). SQLite cannot drop a NOT NULL
+    # constraint in place, so the table is rebuilt inside one explicit
+    # transaction — a failure mid-rebuild must roll back so the old table is
+    # never lost. Foreign keys are disabled for the rebuild so DROP TABLE does
+    # not check rows in devices / transaction_logs that reference users.
+    if _table_exists(cur, "users"):
+        if _column_is_not_null(cur, "users", "uid_hmac") or _column_is_not_null(
+            cur, "users", "encrypted_card_uid"
+        ):
+            cur.execute("PRAGMA foreign_keys = OFF")
+            try:
+                cur.execute("BEGIN IMMEDIATE")
+                cur.execute("""
+                    CREATE TABLE users_new (
+                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                        display_name VARCHAR(100) NOT NULL,
+                        role VARCHAR(5) NOT NULL,
+                        is_active BOOLEAN NOT NULL,
+                        uid_hmac VARCHAR(64) UNIQUE,
+                        encrypted_card_uid TEXT,
+                        created_at DATETIME NOT NULL,
+                        updated_at DATETIME NOT NULL
+                    )
+                """)
+                cur.execute("""
+                    INSERT INTO users_new (
+                        id, display_name, role, is_active,
+                        uid_hmac, encrypted_card_uid, created_at, updated_at
+                    )
+                    SELECT
+                        id, display_name, role, is_active,
+                        uid_hmac, encrypted_card_uid, created_at, updated_at
+                    FROM users
+                """)
+                cur.execute("DROP TABLE users")
+                cur.execute("ALTER TABLE users_new RENAME TO users")
+                cur.execute(
+                    "CREATE UNIQUE INDEX ix_users_uid_hmac ON users (uid_hmac)"
+                )
+                con.commit()
+                print("  REBUILD users (uid_hmac, encrypted_card_uid -> nullable)")
+            except Exception:
+                con.rollback()
+                raise
+            finally:
+                cur.execute("PRAGMA foreign_keys = ON")
+        else:
+            print("  SKIP  users cardless columns (already nullable)")
+            if not _index_exists(cur, "ix_users_uid_hmac"):
+                cur.execute(
+                    "CREATE UNIQUE INDEX ix_users_uid_hmac ON users (uid_hmac)"
+                )
+                print("  CREATE UNIQUE INDEX ix_users_uid_hmac")
 
     con.commit()
     con.close()
