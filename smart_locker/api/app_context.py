@@ -403,7 +403,7 @@ class AppContext:
         )
         from smart_locker.security.hashing import compute_uid_hmac
         from smart_locker.security.key_manager import key_manager
-        from smart_locker.services.user_service import UserService
+        from smart_locker.services.user_service import DuplicateDisplayName, UserService
 
         pending = None
         with pending_state_lock:
@@ -455,6 +455,12 @@ class AppContext:
                                 card_uid_hex=uid,
                                 role="user",
                             )
+            except DuplicateDisplayName as e:
+                logger.warning(
+                    "Registration failed for '%s': name already registered.",
+                    pending.display_name,
+                )
+                fail_reason = str(e)
             except Exception:
                 logger.exception("Registration failed for '%s'.", pending.display_name)
                 fail_reason = "Registration failed. Please try again."

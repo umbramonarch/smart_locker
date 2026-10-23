@@ -2862,7 +2862,8 @@ async function populateBindList(refresh) {
     const metaEl = document.createElement('div');
     metaEl.className = 'bind-row-meta';
     const slot = dev.locker_slot != null ? ` · Slot ${dev.locker_slot}` : '';
-    metaEl.textContent = `${dev.pm_number || '—'}${slot}`;
+    const ownerTxt = dev.borrower_name ? ` · ${dev.borrower_name}` : ' · Available';
+    metaEl.textContent = `${dev.pm_number || '—'}${slot}${ownerTxt}`;
     info.appendChild(nameEl);
     info.appendChild(metaEl);
 
@@ -2884,6 +2885,12 @@ async function populateBindList(refresh) {
     slotBtn.textContent = 'Slot';
     slotBtn.addEventListener('click', () => { openChangeSlot(dev); });
     actions.appendChild(slotBtn);
+    const ownerBtn = document.createElement('button');
+    ownerBtn.type = 'button';
+    ownerBtn.className = 'bind-unbind';
+    ownerBtn.textContent = 'Owner';
+    ownerBtn.addEventListener('click', () => { openChangeOwner(dev); });
+    actions.appendChild(ownerBtn);
     if (tagged) {
       const unbindBtn = document.createElement('button');
       unbindBtn.type = 'button';
@@ -2966,6 +2973,12 @@ let slotChangeDevice = null;
 
 /** @type {number|null} Slot chosen on the change-slot step. */
 let selectedChangeSlot = null;
+
+/** @type {Object|null} Device being re-owned in the change-owner step. */
+let ownerChangeDevice = null;
+
+/** @type {Array<string>} Owner name choices cached for the change-owner step. */
+let bindOwnerNames = [];
 
 /**
  * Device counts per locker slot, optionally ignoring one device (the one
@@ -3493,6 +3506,111 @@ async function submitChangeSlot() {
 }
 
 /**
+ * Open the change-owner step for an existing locker row. Prefills the
+ * current borrower and loads the owner name choices; free text stays
+ * possible for colleagues who have no card yet (cardless users).
+ * @param {Object} dev - Device row (id, name, pm_number, borrower_name).
+ */
+function openChangeOwner(dev) {
+  ownerChangeDevice = dev;
+  document.getElementById('bind-owner-name').textContent =
+    `${dev.name || 'Device'} (${dev.pm_number || '—'})`;
+  const input = document.getElementById('bind-owner-input');
+  if (input) input.value = dev.borrower_name || '';
+  document.getElementById('bind-owner-error').textContent = '';
+  bindOwnerNames = [];
+  renderBindOwnerList();
+  loadBindOwnerNames();
+  showBindStep('bind-step-owner');
+}
+
+/**
+ * Fetch owner name choices (in-locker token, registered users, registrants)
+ * for the change-owner step. Failure keeps free-text entry usable.
+ * @returns {Promise<void>}
+ */
+async function loadBindOwnerNames() {
+  try {
+    const res = await fetch('/api/dashboard/owners');
+    if (!res.ok) return;
+    const data = await res.json();
+    bindOwnerNames = Array.isArray(data.names) ? data.names : [];
+  } catch (_) {
+    bindOwnerNames = [];
+  }
+  renderBindOwnerList();
+}
+
+/**
+ * Render the owner name choices filtered by the step input. Tapping a name
+ * fills the input and highlights the row; the filtered-out selection is
+ * simply not shown again until the text changes.
+ */
+function renderBindOwnerList() {
+  const list = document.getElementById('bind-owner-list');
+  if (!list) return;
+  const input = document.getElementById('bind-owner-input');
+  const query = ((input && input.value) || '').toLowerCase().trim();
+  const rows = bindOwnerNames.filter(n =>
+    !query || String(n).toLowerCase().includes(query)
+  );
+  list.innerHTML = '';
+  rows.forEach(name => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bind-registerable'
+      + (input && input.value.trim().toLowerCase() === String(name).toLowerCase()
+        ? ' selected' : '');
+    btn.textContent = name;
+    btn.addEventListener('click', () => {
+      if (input) input.value = name;
+      document.getElementById('bind-owner-error').textContent = '';
+      renderBindOwnerList();
+    });
+    list.appendChild(btn);
+  });
+}
+
+/**
+ * POST a new owner for the device opened in openChangeOwner. An empty owner
+ * marks the unit Available back in the locker.
+ * @param {string} ownerValue - New owner name, or '' for available.
+ * @returns {Promise<void>}
+ */
+async function submitChangeOwner(ownerValue) {
+  const err = document.getElementById('bind-owner-error');
+  err.textContent = '';
+  if (!ownerChangeDevice) return;
+  const owner = (ownerValue || '').trim();
+  if (USE_DEMO) {
+    ownerChangeDevice.borrower_name = owner || null;
+    showToast(owner ? `Assigned to ${owner}` : 'Marked available in locker', 'success');
+    showBindStep('bind-step-list');
+    populateBindList();
+    return;
+  }
+  try {
+    const res = await fetch(`/api/admin/devices/${ownerChangeDevice.id}/owner`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ owner }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data.detail;
+      err.textContent = typeof detail === 'string' ? detail : 'Could not change owner.';
+      return;
+    }
+    showToast(owner ? `Assigned to ${owner}` : 'Marked available in locker', 'success');
+    showBindStep('bind-step-list');
+    await populateBindList();
+    if (S.user) await refreshAfterDeviceAction({});
+  } catch (_) {
+    err.textContent = 'Could not change owner.';
+  }
+}
+
+/**
  * Clear tag_hmac on a device and refresh the bind list.
  * @param {Object} dev - Device row.
  * @returns {Promise<void>}
@@ -3755,6 +3873,17 @@ document.getElementById('bind-change-slot-jump').addEventListener('keydown', e =
     jumpToLockerSlot('bind-change-slot-jump', 'bind-change-slot-grid', 'bind-slot-error');
   }
 });
+document.getElementById('bind-owner-back').addEventListener('click', () => { showBindStep('bind-step-list'); });
+document.getElementById('bind-owner-submit').addEventListener('click', () => {
+  submitChangeOwner(document.getElementById('bind-owner-input').value.trim());
+});
+document.getElementById('bind-owner-available').addEventListener('click', () => { submitChangeOwner(''); });
+document.getElementById('bind-owner-input').addEventListener('input', () => { renderBindOwnerList(); });
+document.getElementById('bind-owner-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    submitChangeOwner(document.getElementById('bind-owner-input').value.trim());
+  }
+});
 document.getElementById('admin-export-excel').addEventListener('click', () => { adminExportExcel(); });
 document.getElementById('admin-update').addEventListener('click', () => { adminUpdate(); });
 document.getElementById('admin-stop-system').addEventListener('click', () => { adminStopSystem(); });
@@ -3943,6 +4072,19 @@ function connectSSE() {
   source.addEventListener('tag_bind_failed', e => {
     if (S.updating) return;
     handleTagBindFailed(JSON.parse(e.data));
+  });
+
+  source.addEventListener('device_updated', () => {
+    if (S.updating) return;
+    // Owner/slot edited from the dashboard or admin API — pull fresh rows so
+    // an open grid and the Register Device manage list do not go stale.
+    if (S.user) refreshAfterDeviceAction({});
+    const overlay = document.getElementById('overlay-register-device');
+    const listStep = document.getElementById('bind-step-list');
+    if (overlay && overlay.style.display !== 'none'
+        && listStep && !listStep.classList.contains('hidden')) {
+      populateBindList();
+    }
   });
 
   source.onerror = () => {

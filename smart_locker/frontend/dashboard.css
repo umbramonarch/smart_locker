@@ -690,6 +690,7 @@ body {
 }
 
 /* Dialogs sit above the users overlay. */
+#owner-dialog { z-index: 50; }
 #rename-dialog { z-index: 50; }
 #slot-dialog { z-index: 50; }
 .user-role-select { font-family: var(--font-body); font-size: 0.85rem; padding: 0.25rem 0.5rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
@@ -720,6 +721,62 @@ body {
   border-color: #ef7070;
   background: rgba(239, 112, 112, 0.1);
   color: #ffc1c1;
+}
+
+/* Card / loan badges in the Registered Users table. */
+.user-card-badge {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.user-card-badge.enrolled {
+  background: var(--status-available-bg);
+  color: var(--status-available);
+}
+
+.user-card-badge.pending {
+  background: var(--status-borrowed-bg);
+  color: var(--status-borrowed);
+}
+
+.user-loan-badge {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  vertical-align: middle;
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+/* One-click "Return to Locker" quick action inside the owner dialog. */
+.owner-return-btn {
+  display: block;
+  width: 100%;
+  margin: 0.6rem 0 0;
+  padding: 0.45rem 0.9rem;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.owner-return-btn:hover {
+  background: var(--accent-dim);
+}
+
+.owner-return-btn[hidden] {
+  display: none;
 }
 
 /* --- Locker slot edit ----------------------------------------------------- */

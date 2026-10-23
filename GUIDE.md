@@ -917,14 +917,17 @@ back into the sheet.
 
 **Web dashboard** — open `http://<pi-address>:8000/dashboard` from any browser on the
 network. Public GET **Inventory** (live `device-list.xlsx`, search/sort) and **Locker**
-stay unauthenticated. Click owner to change it for PMs that are **not** in the locker —
-confirm writes Excel. Locker PMs are not editable here;
-share down errors that tab only. **Locker** (SQLite slot/status/borrower plus Tagged /
-No tag; owner is set at the kiosk), **Display** (what the Riverdi is showing, plus the
-signed-in user — view only). Kiosk colours, desktop cursor and scroll. Tap the dashboard
-clock **5× within 8 s** to open registered
-users (with a per-row **Rename**), the last 500 transactions, and NFC unbind /
-arm-bind in the client. Tag binds still complete at the kiosk: tap the sticker on the
+stay unauthenticated. Click any owner/borrower cell on **Inventory** or **Locker** to
+change it — for locker PMs, SQLite is updated first (auto-creating a cardless "Pending Card"
+user when needed and logging borrow/return transactions) and mirrored to Excel `Location`
+(with a one-click **Return to Locker (Available)** button); for non-locker PMs, confirm
+writes Excel directly; share down errors the Inventory tab only. **Locker** shows SQLite
+slot/status/borrower (both slot and borrower cells are clickable) plus Tagged / No tag,
+and **Display** shows what the Riverdi is displaying (view only). Kiosk colours, desktop
+cursor and scroll. Tap the dashboard clock **5× within 8 s** to open registered users
+(showing Card Enrolled / Pending Card badges, borrowed count, per-row **Rename**, and
+inline **Bind card**), the last 500 transactions, and NFC unbind / arm-bind / owner edit
+in the client. Tag binds still complete at the kiosk: tap the sticker on the
 locker reader. If `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
 
@@ -1278,15 +1281,16 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `GET` | `/api/registrants` | Approved names for self-registration |
 | `POST` | `/api/admin/session` | Start the hidden admin-panel session |
 | `POST` | `/api/admin/register` | Admin manual enrolment (skips name check) |
+| `POST` | `/api/admin/devices/{id}/owner` | Assign or clear the borrower of a locker device (SQLite-first, mirrors Excel Location) |
 | `POST` | `/api/admin/devices/{id}/bind-tag` | 60s window to bind the next sticker to that device |
 | `POST` | `/api/admin/devices/{id}/unbind-tag` | Clear the sticker HMAC on that device |
 | `POST` | `/api/admin/sync-source` | Trigger the source Excel import now |
 | `GET` | `/api/admin/export-excel` | Download the full database as `.xlsx` |
 | `GET` | `/api/dashboard/devices` | Public locker inventory (SQLite, no auth) |
-| `GET` | `/api/dashboard/inventory` | Public company catalog (live Excel, no auth) |
+| `GET` | `/api/dashboard/inventory` | Public company catalog (live Excel + SQLite locker overlay, no auth) |
 | `GET` | `/api/dashboard/display` | Public kiosk screen snapshot (no person names; no auth) |
-| `GET` | `/api/dashboard/owners` | Owner dropdown names (users + registrants + in-locker token); public |
-| `POST` | `/api/dashboard/owner` | Change owner of a non-locker PM (Excel only; 409 if in locker); public |
+| `GET` | `/api/dashboard/owners` | Owner dropdown names (active users + registrants + in-locker token); public |
+| `POST` | `/api/dashboard/owner` | Change owner/borrower of a locker PM (SQLite-first + Excel mirror) or non-locker PM (Excel); public |
 | `POST` | `/api/dashboard/devices/{device_id}/slot` | Move a locker device to slot 1..MAX_LOCKER_SLOT (shared slots allowed; public) |
 | `POST` | `/api/dashboard/slot` | Move a locker device by PM to slot 1..MAX_LOCKER_SLOT (shared slots allowed; public) |
 | `POST` | `/api/dashboard/bind-tag` | Arm 60s NFC bind for a locker PM (public; tap at the reader) |

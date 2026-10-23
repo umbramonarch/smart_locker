@@ -86,12 +86,12 @@ def dashboard_display() -> dict[str, Any]:
 
 @router.get("/api/dashboard/inventory")
 def dashboard_inventory(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """Public company catalog from the live Excel file (not SQLite).
+    """Public company catalog from the live Excel file with SQLite locker overlay.
 
     Share down or an unreadable workbook is HTTP 503 so the Inventory tab
     can error while the Locker tab still uses ``/api/dashboard/devices``.
-    ``in_locker`` marks PMs that already have a SQLite locker row so the
-    Inventory tab does not offer owner edit for them.
+    ``in_locker`` marks PMs that have a SQLite locker row, and their
+    ``location`` is overlaid from live SQLite borrower/available state.
 
     Args:
         db: Active database session (injected by ``get_db``).
@@ -113,6 +113,7 @@ def dashboard_inventory(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     except InventoryReadError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     locker_keys = DeviceRepository.get_all_registered_pms(db)
+    locker_locations = DeviceRepository.get_locker_location_map(db)
     today, warn_days = calibration_snapshot()
     return [
         {
@@ -121,7 +122,9 @@ def dashboard_inventory(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "manufacturer": r.manufacturer,
             "model": r.model,
             "serial_number": r.serial_number,
-            "location": r.location,
+            "location": locker_locations.get(
+                pm_match_key(r.pm_number), r.location
+            ),
             "calibration_due": r.calibration_due,
             **calibration_fields(
                 r.calibration_due, today=today, warn_days=warn_days
@@ -285,10 +288,11 @@ def dashboard_set_owner(
     body: OwnerEditBody,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Change owner for one non-locker PM (public).
+    """Change owner for a locker or non-locker PM (public).
 
-    Writes the catalog Excel Location cell. Locker devices are refused
-    (owner stays with kiosk borrow/return). Does not insert locker rows.
+    Locker PMs are updated in SQLite first (creating a cardless user if
+    needed and logging borrow/return transactions) and mirrored to the
+    catalog Excel Location cell. Non-locker PMs write directly to Excel.
 
     Args:
         body: PM number and new owner text.
@@ -298,8 +302,8 @@ def dashboard_set_owner(
         dict: ``ok``, ``pm_number``, ``owner``, ``locker``.
 
     Raises:
-        HTTPException: 400 empty PM; 404 PM not in Excel; 409 locker PM;
-                       503 share down.
+        HTTPException: 400 empty PM or invalid owner; 404 PM not in Excel;
+                       503 share down (for non-locker PMs).
     """
     from config.settings import SOURCE_EXCEL_PATH
 
@@ -313,6 +317,17 @@ def dashboard_set_owner(
         raise HTTPException(status_code=409, detail=str(e)) from e
     except CatalogUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
+
+    if result.locker and ctx_module.context is not None:
+        ctx_module.context.broadcast_sse(
+            {
+                "event": "device_updated",
+                "device_id": result.device_id,
+                "pm_number": result.pm_number,
+                "status": result.status,
+                "owner": result.owner,
+            }
+        )
     return {
         "ok": True,
         "pm_number": result.pm_number,
@@ -448,17 +463,20 @@ def dashboard_transactions(db: Session = Depends(get_db)) -> list[dict[str, Any]
 def dashboard_users(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     """Registered-users list for the network dashboard (public).
 
-    Returns all registered users with their role and registration date.
-    Sensitive fields (uid_hmac, encrypted_card_uid) are never included.
+    Returns all registered users with their role, registration date, card
+    enrollment status, and active loan count. Sensitive fields (uid_hmac,
+    encrypted_card_uid) are never included.
 
     Args:
         db: Active database session (injected by ``get_db``).
 
     Returns:
         list[dict]: One dict per user with id, display name, role, active
-                    status, and registration timestamp.
+                    status, registration timestamp, has_card, and
+                    borrowed_count.
     """
     users = UserService.list_users_for_admin(db)
+    borrowed_counts = DeviceRepository.count_borrowed_by_users(db)
 
     result = []
     for u in users:
@@ -468,6 +486,8 @@ def dashboard_users(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "role": u.role.value,
             "is_active": u.is_active,
             "registered_at": u.created_at.strftime("%Y-%m-%d %H:%M:%S") if u.created_at else None,
+            "has_card": bool(u.uid_hmac is not None),
+            "borrowed_count": borrowed_counts.get(u.id, 0),
         })
 
     return result

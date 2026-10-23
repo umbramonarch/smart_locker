@@ -19,10 +19,10 @@ Site colleagues already look at `device-list.xlsx` for who has a unit. After kio
 
 ## Decision
 
-We pick **option 2** because the kiosk is the occupancy source. Write-back runs after borrow/return, Register Device, and each source import (`location_writeback.py`). A locked or missing workbook is logged and retried — never a kiosk crash. Dashboard Inventory owner edit is for **non-locker** PMs only. Do not edit Location in Excel for locker devices; the Pi overwrites that cell.
+We pick **option 2** because SQLite on the Pi is the occupancy source of truth for locker devices. Write-back runs after borrow/return, Register Device, locker owner edits (`POST /api/dashboard/owner` and `POST /api/admin/devices/{id}/owner`), and each source import (`location_writeback.py`). A locked or missing workbook is logged and retried — never a kiosk crash. Dashboard and kiosk admin owner edits for locker PMs update SQLite first (logging borrow/return transactions and creating a cardless user row when needed) and mirror `Location` to Excel; non-locker catalog PMs write directly to Excel. Do not edit `Location` directly in the Excel workbook for locker devices; the Pi overwrites that cell from SQLite.
 
 ## Consequences
 
-- Good: one owner for locker Location; catalog columns survive; share-down does not crash the kiosk.
-- Cost / follow-up: operators who type into Location on a locker PM will lose that edit on the next write-back.
+- Good: one source of truth (SQLite) for locker `Location`, mirrored to Excel; catalog columns survive; share-down does not crash the kiosk or block locker owner edits.
+- Cost / follow-up: operators who type directly into `Location` in Excel on a locker PM will lose that edit on the next write-back (use the dashboard or kiosk admin owner edit instead).
 - Hardware / recovery if this is firmware: N/A.

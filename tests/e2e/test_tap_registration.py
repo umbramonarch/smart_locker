@@ -6,7 +6,9 @@ Description: Registration and device-tag-bind E2E tests driven by real NFC
              card / device-tag rejection, window expiry, cancel), admin-
              initiated registration, and admin / dashboard tag-bind windows —
              including how work cards and borrowed-device tags interact with
-             an armed bind window.
+             an armed bind window — plus the Plan 06 SQLite owner-edit flows:
+             an admin-assigned loan for a registered user, and a cardless
+             vacation user claiming their pending-card row at the kiosk.
 Project: smart_locker/tests/e2e
 Notes: PendingRegistration / PendingTagBind live on the real AppContext
        (h.ctx). Bind-window intercept semantics come from
@@ -35,6 +37,10 @@ ADMIN_REG_UID = "04EE00000006"      # card enrolled via admin registration
 STICKER_UID = "04EE00000007"        # sticker bound via the kiosk admin bind
 DASH_STICKER_UID = "04EE00000008"   # sticker bound via the dashboard bind
 BORROWED_TAG_UID = "04EE00000009"   # sticker on a BORROWED device
+USER_A_CARD_UID = "04EE00000010"    # registered card of a dashboard-assigned user
+USER_A_STICKER_UID = "04EE00000011"  # sticker on the device assigned to User A
+COLLEAGUE_B_CARD_UID = "04EE00000012"  # physical card of the vacation colleague
+COLLEAGUE_B_STICKER_UID = "04EE00000013"  # sticker on the device assigned to B
 UNKNOWN_UID = "04EEDDCCBBAA"        # no user or device row
 
 
@@ -392,3 +398,140 @@ def test_dashboard_bind_survives_register_cancel_and_completes(
     assert payload["device_id"] == device_id
     assert get_device(h, device_id).tag_hmac == uid_hmac_for(DASH_STICKER_UID)
     assert h.ctx.pending_tag_bind is None
+
+
+# --- Plan 06: SQLite owner editing + cardless ("Pending Card") users ----------
+
+
+def test_admin_assigns_owner_to_registered_user_then_card_login_shows_loan(e2e):
+    """Plan 06 scenario 1: an admin-assigned loan greets a registered user.
+
+    Admin assigns PM-100 to an already-registered user from the dashboard;
+    the user taps their card, sees the device borrowed by "You", and tapping
+    the device's sticker returns it — the SQLite loan is fully usable at the
+    kiosk even though it never went through a kiosk borrow.
+    """
+    h = e2e()
+    user_a_id = add_user(h, USER_A_CARD_UID, display_name="User A")
+    device_id = add_device(
+        h,
+        name="Camera",
+        pm_number="PM-100",
+        locker_slot=1,
+        tag_uid=USER_A_STICKER_UID,
+    )
+
+    # The dashboard owner edit is public and needs no Excel workbook: SQLite
+    # is the primary source of truth for locker devices.
+    r = h.client.post(
+        "/api/dashboard/owner",
+        json={"pm_number": "PM-100", "owner": "User A"},
+    )
+    assert r.status_code == 200
+    assert r.json() == {
+        "ok": True,
+        "pm_number": "PM-100",
+        "owner": "User A",
+        "locker": True,
+    }
+
+    device = get_device(h, device_id)
+    assert device.status == DeviceStatus.BORROWED
+    assert device.current_borrower_id == user_a_id
+
+    # User A taps their card: the admin-assigned loan is on it immediately.
+    h.tap(USER_A_CARD_UID)
+    login = h.wait_event("auth_success")
+    assert login["user"]["id"] == user_a_id
+    assert login["user"]["name"] == "User A"
+    assert login["borrowed_count"] == 1
+
+    devices = h.client.get("/api/devices").json()
+    row = next(d for d in devices if d["id"] == device_id)
+    assert row["status"] == "borrowed"
+    assert row["borrower_name"] == "You"
+
+    # Tapping PM-100's sticker returns the admin-assigned device.
+    h.tap(USER_A_STICKER_UID)
+    payload = h.wait_event("device_action")
+    assert payload["action"] == "return"
+    assert payload["success"] is True
+    assert payload["device_id"] == device_id
+
+    device = get_device(h, device_id)
+    assert device.status == DeviceStatus.AVAILABLE
+    assert device.current_borrower_id is None
+
+
+def test_vacation_cardless_user_claims_assigned_device_on_self_register(e2e):
+    """Plan 06 scenario 2: a cardless vacation user claims their row via a tap.
+
+    Admin assigns PM-100 to "Colleague B", who has no user row yet — a cardless
+    "Pending Card" row is created. When Colleague B returns, their name is on
+    the kiosk register list, self-registration arms on that row, and tapping
+    their physical card claims the SAME row (same id), so the assigned device
+    is on their card the moment they log in.
+    """
+    h = e2e()
+    device_id = add_device(
+        h,
+        name="Camera",
+        pm_number="PM-100",
+        locker_slot=1,
+        tag_uid=COLLEAGUE_B_STICKER_UID,
+    )
+
+    # Admin assigns PM-100 to a colleague who is on vacation (no user row).
+    r = h.client.post(
+        "/api/dashboard/owner",
+        json={"pm_number": "PM-100", "owner": "Colleague B"},
+    )
+    assert r.status_code == 200
+    assert r.json()["owner"] == "Colleague B"
+    assert r.json()["locker"] is True
+
+    with h.db() as db:
+        colleague_b = UserRepository.find_by_display_name(db, "Colleague B")
+        assert colleague_b is not None
+        assert colleague_b.uid_hmac is None
+        assert colleague_b.encrypted_card_uid is None
+        colleague_id = colleague_b.id
+        device = DeviceRepository.find_by_id(db, device_id)
+        assert device.status == DeviceStatus.BORROWED
+        assert device.current_borrower_id == colleague_id
+
+    # Back from vacation: the pending-card name is on the kiosk register list.
+    names = h.client.get("/api/registrants").json()["names"]
+    assert "Colleague B" in names
+
+    r = h.client.post("/api/register", json={"name": "Colleague B"})
+    assert r.status_code == 200
+    assert r.json()["success"] is True
+    assert h.ctx.pending_registration is not None
+
+    # Tapping the physical card claims the existing row — not a duplicate.
+    h.tap(COLLEAGUE_B_CARD_UID)
+    payload = h.wait_event("registration_success")
+    assert payload["user"]["id"] == colleague_id
+    assert payload["user"]["name"] == "Colleague B"
+    assert h.ctx.pending_registration is None
+
+    with h.db() as db:
+        colleague_b = UserRepository.find_by_id(db, colleague_id)
+        assert colleague_b.uid_hmac == uid_hmac_for(COLLEAGUE_B_CARD_UID)
+        assert colleague_b.encrypted_card_uid is not None
+        assert colleague_b.is_active is True
+        device = DeviceRepository.find_by_id(db, device_id)
+        assert device.current_borrower_id == colleague_id
+
+    # Logging in with the claimed card shows the assigned device as "You".
+    h.tap(COLLEAGUE_B_CARD_UID)
+    login = h.wait_event("auth_success")
+    assert login["user"]["id"] == colleague_id
+    assert login["user"]["name"] == "Colleague B"
+    assert login["borrowed_count"] == 1
+
+    devices = h.client.get("/api/devices").json()
+    row = next(d for d in devices if d["id"] == device_id)
+    assert row["status"] == "borrowed"
+    assert row["borrower_name"] == "You"

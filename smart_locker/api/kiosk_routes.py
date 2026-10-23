@@ -37,7 +37,11 @@ from smart_locker.api.deps import (
 )
 from smart_locker.api.schemas import KioskDisplayBody, RegisterRequest
 from smart_locker.auth.session_manager import UserSession
-from smart_locker.database.repositories import DeviceRepository, RegistrantRepository
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    RegistrantRepository,
+    UserRepository,
+)
 from smart_locker.services.calibration import calibration_snapshot
 from smart_locker.services.locker_service import LockerService
 from smart_locker.services.user_service import UserService
@@ -328,10 +332,13 @@ def start_registration(
     """Begin self-registration: validate name against approved list, await NFC tap.
 
     The submitted name must exist in the ``registrants`` table (populated from
-    the "Location" column during source Excel import). If the name
-    is not found, the request is rejected with 403 — the user must contact an
-    admin for manual registration. Creates a ``PendingRegistration`` that the
-    NFC bridge loop will detect on the next card tap.
+    the "Location" column during source Excel import), OR belong to an active
+    cardless ("pending card") user — allowing that person to claim their row at
+    the kiosk. If the name is neither approved nor cardless, the request is
+    rejected with 403 — the user must contact an admin for manual
+    registration. A name whose user already has a card is rejected with 409.
+    Creates a ``PendingRegistration`` that the NFC bridge loop will detect on
+    the next card tap.
 
     Args:
         body: Request body with the user's display name.
@@ -341,8 +348,9 @@ def start_registration(
         dict: ``{"success": True, "message": str}``.
 
     Raises:
-        HTTPException: 503 if system not ready, 409 if session active,
-                       403 if name not in approved registrants list.
+        HTTPException: 503 if system not ready, 409 if session active or the
+                       name already has a card, 403 if name is neither in the
+                       approved registrants list nor a cardless user.
     """
     if ctx_module.context is None:
         raise HTTPException(status_code=503, detail="System not ready.")
@@ -354,20 +362,46 @@ def start_registration(
     if conflict:
         raise HTTPException(status_code=409, detail=conflict)
 
-    # Validate name against the approved registrants list
-    registrant = RegistrantRepository.find_by_name(db, body.name.strip())
-    if registrant is None:
+    clean_name = body.name.strip()
+
+    # A user who already has a card must not re-register (any name casing).
+    existing_user = UserRepository.find_by_display_name(db, clean_name)
+    if existing_user is not None and existing_user.uid_hmac is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="A card is already registered for this name.",
+        )
+
+    # Allow self-registration for approved names, and for active cardless users
+    # so they can claim their pending-card row by tapping their NFC card.
+    # Deactivated cardless users cannot self-register without an admin.
+    registrant = RegistrantRepository.find_by_name(db, clean_name)
+    if (
+        existing_user is not None and not existing_user.is_active
+    ) or (
+        registrant is None
+        and not (
+            existing_user is not None
+            and existing_user.uid_hmac is None
+            and existing_user.is_active
+        )
+    ):
         raise HTTPException(
             status_code=403,
             detail="Name not found in approved list. Contact an admin for manual registration.",
         )
 
+    # Claim the existing row's canonical spelling so the card binds to it.
+    resolved_name = (
+        existing_user.display_name if existing_user is not None else clean_name
+    )
+
     assign_pending_tag_bind(ctx_module.context, None)
     assign_pending_registration(
         ctx_module.context,
-        PendingRegistration(display_name=body.name.strip()),
+        PendingRegistration(display_name=resolved_name),
     )
-    logger.info("Registration started for '%s'. Awaiting card tap.", body.name.strip())
+    logger.info("Registration started for '%s'. Awaiting card tap.", resolved_name)
     return {"success": True, "message": "Tap your NFC card to complete registration."}
 
 

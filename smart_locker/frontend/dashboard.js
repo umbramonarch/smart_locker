@@ -51,6 +51,8 @@ let lastDevicesStamp = '';
 
 /** Names for the owner datalist (users + registrants + in-locker token). */
 let ownerNames = [];
+/** In-locker location token from /api/dashboard/owners (default 'Locker'). */
+let ownerInLockerToken = 'Locker';
 /** PM currently open in the owner dialog, or ''. */
 let ownerEditPm = '';
 
@@ -207,14 +209,37 @@ async function _fetchTablesWork() {
 
 
 /**
- * Load dropdown names (registered users + registrants + in-locker token).
+ * Load dropdown names (registered users + registrants + in-locker token),
+ * merged with active user names from the 5-tap overlay cache and (for
+ * non-locker catalog rows only) distinct non-empty Inventory locations —
+ * deduplicated case-insensitively.
+ *
+ * @param {boolean} [lockerDevice=false] - When true, omit free-form Inventory
+ *   place names (e.g. "Repair") so they are not suggested as locker borrowers.
  */
-async function fetchOwners() {
+async function fetchOwners(lockerDevice = false) {
   try {
     const res = await fetch('/api/dashboard/owners');
     if (!res.ok) return;
     const data = await res.json();
-    ownerNames = Array.isArray(data.names) ? data.names : [];
+    if (typeof data.in_locker_token === 'string' && data.in_locker_token.trim()) {
+      ownerInLockerToken = data.in_locker_token.trim();
+    }
+    const merged = [];
+    const seen = new Set();
+    const add = (n) => {
+      const name = (n || '').trim();
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) return;
+      seen.add(key);
+      merged.push(name);
+    };
+    (Array.isArray(data.names) ? data.names : []).forEach(add);
+    usersData.filter(u => u && u.is_active).forEach(u => add(u.display_name));
+    if (!lockerDevice) {
+      inventoryData.forEach(d => add(d && d.location));
+    }
+    ownerNames = merged;
     fillOwnerDatalist();
   } catch (_) { /* keep last names */ }
 }
@@ -372,7 +397,7 @@ function renderInventory() {
       <td>${esc(d.manufacturer)}</td>
       <td>${esc(d.model)}</td>
       <td>${esc(d.serial_number)}</td>
-      <td>${d.in_locker ? esc(d.location) : ownerCell(d.pm_number, d.location)}</td>
+      <td>${ownerCell(d.pm_number, d.location, d.in_locker)}</td>
       <td>${calCell(d)}</td>
     </tr>
   `).join('');
@@ -417,7 +442,7 @@ function renderDevices() {
       <td>${esc(d.name)}</td>
       <td>${esc(d.device_type ?? '')}</td>
       <td><span class="status-badge ${d.status}">${d.status}</span></td>
-      <td>${esc(d.borrower_name ?? '')}</td>
+      <td>${ownerCell(d.pm_number, d.borrower_name ?? '', true)}</td>
       <td>${d.has_tag ? 'Tagged' : 'No tag'}</td>
       <td>${calCell(d)}</td>
     </tr>
@@ -464,11 +489,12 @@ function esc(str) {
  *
  * @param {string} pm - Equipment number.
  * @param {string} owner - Current owner text (may be empty).
+ * @param {boolean} [inLocker=false] - True for locker-registered devices.
  * @returns {string} Button HTML.
  */
-function ownerCell(pm, owner) {
+function ownerCell(pm, owner, inLocker = false) {
   const text = owner || '—';
-  return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}">${esc(text)}</button>`;
+  return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}" data-in-locker="${inLocker ? '1' : '0'}">${esc(text)}</button>`;
 }
 
 
@@ -492,22 +518,30 @@ function slotCell(d) {
  *
  * @param {string} pm - Equipment number.
  * @param {string} current - Current owner text to prefill.
+ * @param {boolean} [isLocker=false] - True when the PM is a locker device;
+ *   the SQLite borrower is edited and a one-click return-to-locker shows.
  */
-function openOwnerDialog(pm, current) {
+function openOwnerDialog(pm, current, isLocker = false) {
   ownerEditPm = pm;
+  const lockerDevice = isLocker || devicesData.some(d => d && d.pm_number === pm);
   const dialog = document.getElementById('owner-dialog');
   const pmEl = document.getElementById('owner-dialog-pm');
   const input = document.getElementById('owner-input');
   const err = document.getElementById('owner-dialog-error');
+  const returnBtn = document.getElementById('owner-return-locker');
   if (pmEl) pmEl.textContent = pm;
+  if (returnBtn) returnBtn.hidden = !lockerDevice;
   if (input) {
-    input.value = current || '';
+    // An in-locker token (e.g. 'Locker') is a place, not a borrower — start
+    // blank so a new name can be typed without clearing the field first.
+    input.value = lockerDevice && current === ownerInLockerToken ? '' : (current || '');
+    input.placeholder = lockerDevice ? 'Enter borrower name or leave blank for Locker' : '';
   }
   if (err) {
     err.textContent = '';
     err.style.display = 'none';
   }
-  fetchOwners();
+  fetchOwners(lockerDevice);
   if (dialog) dialog.hidden = false;
   if (input) input.focus();
 }
@@ -557,7 +591,16 @@ async function confirmOwnerEdit() {
       return;
     }
     closeOwnerDialog();
-    await fetchTables();
+    const overlay = document.getElementById('admin-overlay');
+    const overlayOpen = !!(overlay && !overlay.hidden);
+    if (overlayOpen) {
+      const status = document.getElementById('admin-tag-status');
+      if (status) status.textContent = owner ? `Owner of ${pm} set to ${owner}.` : `${pm} returned to locker.`;
+    }
+    await Promise.all([
+      fetchTables(),
+      overlayOpen ? fetchAdminTables() : Promise.resolve(),
+    ]);
   } catch (_) {
     if (err) {
       err.textContent = 'Could not change owner.';
@@ -814,9 +857,17 @@ async function fetchAdminTables() {
 function renderAdminOverlay() {
   const usersBody = document.getElementById('admin-users-tbody');
   if (usersBody) {
-    usersBody.innerHTML = usersData.filter(u => u.is_active).map(u => `
+    usersBody.innerHTML = usersData.filter(u => u.is_active).map(u => {
+      const cardBadge = `<span class="user-card-badge ${u.has_card === false ? 'pending' : 'enrolled'}">${u.has_card === false ? 'Pending Card' : 'Card Enrolled'}</span>`;
+      const loanBadge = (u.borrowed_count || 0) > 0
+        ? `<span class="user-loan-badge">${u.borrowed_count} borrowed</span>`
+        : '';
+      const bindCard = u.has_card === false
+        ? `<button type="button" class="admin-tag-btn admin-tag-bind" data-bind-user-name="${esc(u.display_name)}">Bind card</button>`
+        : '';
+      return `
       <tr>
-        <td>${esc(u.display_name)}</td>
+        <td>${esc(u.display_name)}${cardBadge}${loanBadge}</td>
         <td>
           <div class="user-role-controls">
             <select class="user-role-select" data-role-id="${u.id}">
@@ -830,12 +881,14 @@ function renderAdminOverlay() {
         <td>${esc(u.registered_at)}</td>
         <td>
           <div class="admin-user-actions">
+            ${bindCard}
             <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
             <button type="button" class="admin-tag-btn admin-user-remove" data-remove-id="${u.id}" data-remove-name="${esc(u.display_name)}">Remove</button>
           </div>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
   }
 
   const txBody = document.getElementById('admin-tx-tbody');
@@ -861,6 +914,7 @@ function renderAdminOverlay() {
       ? `<button type="button" class="admin-tag-btn" data-unbind-pm="${esc(d.pm_number)}">Unbind</button>`
       : '';
     const slotAction = `<button type="button" class="admin-tag-btn" data-slot-id="${esc(d.id != null ? String(d.id) : '')}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(d.locker_slot != null ? String(d.locker_slot) : '')}">Slot</button>`;
+    const ownerAction = `<button type="button" class="admin-tag-btn" data-pm="${esc(d.pm_number)}" data-owner="${esc(d.borrower_name || '')}" data-in-locker="1">Owner</button>`;
     return `
       <tr>
         <td>${slotCell(d)}</td>
@@ -871,6 +925,7 @@ function renderAdminOverlay() {
           <button type="button" class="admin-tag-btn admin-tag-bind" data-bind-pm="${esc(d.pm_number)}">${bindLabel}</button>
           ${unbind}
           ${slotAction}
+          ${ownerAction}
         </td>
       </tr>
     `;
@@ -1102,6 +1157,77 @@ async function removeUser(userId, name, btn) {
 }
 
 
+/** Poll timer for a dashboard-armed user card enrollment window. */
+let userBindPollTimer = 0;
+
+
+/**
+ * Arm a 60s card-enrollment window for a cardless ("Pending Card") user.
+ * The work card must be tapped on the locker reader within the window; the
+ * tap claims the existing cardless user row. Status polls until the window
+ * resolves so the outcome is visible without leaving the overlay.
+ *
+ * @param {string} displayName - Display name of the cardless user.
+ * @returns {Promise<void>}
+ */
+async function armUserCardBind(displayName) {
+  const status = document.getElementById('admin-users-status');
+  if (!displayName) return;
+  clearTimeout(userBindPollTimer);
+  if (status) status.textContent = '';
+  try {
+    const res = await fetch('/api/dashboard/users/register', {
+      method: 'POST',
+      headers: dashboardJsonHeaders(),
+      body: JSON.stringify({ display_name: displayName }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (status) status.textContent = String(body.detail || 'Could not arm card binding.');
+      return;
+    }
+    if (status) {
+      status.textContent = `Tap ${displayName}'s card on the locker reader within ${body.expires_in || 60}s.`;
+    }
+    pollUserCardBind(String(body.enrollment_id || ''), displayName);
+  } catch (_) {
+    if (status) status.textContent = 'Could not arm card binding.';
+  }
+}
+
+
+/**
+ * Poll a dashboard-armed enrollment window until it leaves 'pending'.
+ * Stops when the overlay closes or the token is gone.
+ *
+ * @param {string} token - enrollment_id returned by the arm POST.
+ * @param {string} displayName - Name being enrolled (for status text).
+ * @returns {Promise<void>}
+ */
+async function pollUserCardBind(token, displayName) {
+  if (!token) return;
+  const overlay = document.getElementById('admin-overlay');
+  if (overlay && overlay.hidden) return;
+  const status = document.getElementById('admin-users-status');
+  try {
+    const res = await fetch(`/api/dashboard/users/register/${token}`);
+    if (res.status === 404) return;
+    if (!res.ok) return;
+    const body = await res.json().catch(() => ({}));
+    if (body.state === 'pending') {
+      userBindPollTimer = setTimeout(() => pollUserCardBind(token, displayName), 2000);
+      return;
+    }
+    if (body.state === 'success') {
+      if (status) status.textContent = `Card enrolled for ${displayName}.`;
+      await Promise.all([fetchAdminTables(), fetchOwners()]);
+      return;
+    }
+    if (status && body.message) status.textContent = String(body.message);
+  } catch (_) { /* keep the arm message */ }
+}
+
+
 /* ── Event wiring ─────────────────────────────────────────────────────────── */
 
 /**
@@ -1140,9 +1266,9 @@ function initEvents() {
   }
 
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.owner-btn');
+    const btn = e.target.closest('.owner-btn, button[data-owner]');
     if (btn) {
-      openOwnerDialog(btn.dataset.pm || '', btn.dataset.owner || '');
+      openOwnerDialog(btn.dataset.pm || '', btn.dataset.owner || '', btn.dataset.inLocker === '1');
     }
     const slotOpen = e.target.closest('[data-slot-pm]');
     if (slotOpen) {
@@ -1168,6 +1294,8 @@ function initEvents() {
     const removeBtn = e.target.closest('[data-remove-id]');
     if (removeBtn) removeUser(Number(removeBtn.dataset.removeId),
                               removeBtn.dataset.removeName || 'user', removeBtn);
+    const bindUserBtn = e.target.closest('[data-bind-user-name]');
+    if (bindUserBtn) armUserCardBind(bindUserBtn.dataset.bindUserName || '');
   });
 
   const cancel = document.getElementById('owner-cancel');
@@ -1175,6 +1303,16 @@ function initEvents() {
 
   const confirmBtn = document.getElementById('owner-confirm');
   if (confirmBtn) confirmBtn.addEventListener('click', () => confirmOwnerEdit());
+
+  const returnLockerBtn = document.getElementById('owner-return-locker');
+  if (returnLockerBtn) {
+    returnLockerBtn.addEventListener('click', () => {
+      // One-click return: blank owner means Available back in the locker.
+      const input = document.getElementById('owner-input');
+      if (input) input.value = '';
+      confirmOwnerEdit();
+    });
+  }
 
   const dialog = document.getElementById('owner-dialog');
   if (dialog) {
