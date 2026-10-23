@@ -1558,13 +1558,8 @@ function showSlotOverlay(name, slot, opts = {}) {
       prevSlotStr &&
       prevSlotStr.length === nextSlotStr.length
     ) {
-      numEl.textContent = '';
+      updateSlotNumber(numEl, prevSlotStr);
       updateSlotNumber(numEl, slot);
-      numEl.querySelectorAll('.slot-digit-inner').forEach((inner, i) => {
-        if (prevSlotStr[i] !== nextSlotStr[i]) {
-          inner.classList.add('slide-up');
-        }
-      });
     } else {
       numEl.dataset.slotValue = nextSlotStr;
       numEl.textContent = nextSlotStr;
@@ -2785,15 +2780,6 @@ function closeRegisterDevice() {
  * Open the admin Register Device overlay (add from Excel, or bind an existing row).
  * @returns {Promise<void>}
  */
-async function openRegisterDeviceOverlay() {
-  dismissSlotOverlay();
-  return adminRegisterDevice();
-}
-
-/**
- * Open the admin Register Device overlay (add from Excel, or bind an existing row).
- * @returns {Promise<void>}
- */
 async function adminRegisterDevice() {
   dismissSlotOverlay();
   closeAdminPanel();
@@ -3923,10 +3909,7 @@ function connectSSE() {
       showSlotOverlay(data.device_name, data.locker_slot, { pm_number: data.pm_number });
     } else {
       dismissSlotOverlay();
-      const msg = (data.success && data.calibration_warning)
-        ? `${data.message || ''} ${data.calibration_warning}`.trim()
-        : (data.message || '');
-      showToast(msg, data.success ? 'success' : 'error');
+      showToast(data.message || '', data.success ? 'success' : 'error');
     }
     if (S.user) refreshAfterDeviceAction(data);
   });

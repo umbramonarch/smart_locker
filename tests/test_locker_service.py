@@ -423,20 +423,26 @@ def test_kiosk_frontend_prominent_borrow_confirmation_overlay_contract() -> None
     )[0]
     assert "showBorrowOverlay(" in success_path
 
-    # app.js: SSE device_action borrows open the same full-screen overlay.
+    # app.js: SSE device_action borrows open the same full-screen overlay,
+    # and refused/failed actions dismiss any open slot overlay before toasting.
     device_action_block = app_js.split(
         "source.addEventListener('device_action'"
     )[1].split("source.addEventListener(", 1)[0]
     assert "data.action === 'borrow'" in device_action_block
     assert "showBorrowOverlay(data)" in device_action_block
+    device_action_else_block = device_action_block.split("} else {", 1)[1]
+    assert "dismissSlotOverlay()" in device_action_else_block
 
-    # app.js: slot instructions differ per action and the overlay
+    # app.js: slot instructions differ per action, in-place re-triggers seed
+    # the previous slot before animating to the new slot, and the overlay
     # auto-dismisses after 4 seconds.
     slot_overlay_block = app_js.split("function showSlotOverlay(")[1].split(
         "function showBorrowOverlay(", 1
     )[0]
     assert "'Take from slot'" in slot_overlay_block
     assert "'Put in slot'" in slot_overlay_block
+    assert "updateSlotNumber(numEl, prevSlotStr)" in slot_overlay_block
+    assert "updateSlotNumber(numEl, slot)" in slot_overlay_block
     assert "setTimeout(dismissSlotOverlay, 4000)" in slot_overlay_block
 
     # app.js: lite mode shortens the hide animation in dismissSlotOverlay.
