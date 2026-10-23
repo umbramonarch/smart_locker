@@ -162,7 +162,7 @@ class UserService:
                 )
             encrypted_uid = encrypt(card_uid_hex, self._enc_key)
             user = UserRepository.bind_card(
-                db_session, existing, uid_hmac, encrypted_uid
+                db_session, existing, uid_hmac, encrypted_uid, role=role
             )
             logger.info(
                 "Card bound to existing cardless user: %s (role=%s)",

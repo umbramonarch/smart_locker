@@ -29,5 +29,5 @@ This does not change the kiosk boundary. Two different things stay protected:
 ## Consequences
 
 - Good: no shared secret to distribute or rotate; the overlay opens directly; a missing env var can no longer fail-closed a legitimate dashboard action; LAN staff can fix names/owners without kiosk access.
-- Cost / follow-up: any LAN browser can rename users, edit non-locker owners, and arm tag binds — accepted for the appliance's trusted-LAN deployment; containment is the locker LAN itself.
+- Cost / follow-up: any LAN browser can rename users, edit locker and non-locker owners (including reassigning locker loans and creating cardless user rows), move locker slots, and arm tag/card binds — accepted for the appliance's trusted-LAN deployment; containment is the locker LAN itself.
 - Hardware / recovery if this is firmware: N/A.

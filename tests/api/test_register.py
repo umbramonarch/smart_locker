@@ -138,6 +138,26 @@ class TestRegistrantEndpoints:
         assert "already registered" in resp.json()["detail"].lower()
         assert mock_context.pending_registration is None
 
+    def test_register_rejects_inactive_cardless_user(
+        self, client, db_session, mock_context
+    ):
+        """A soft-removed cardless user cannot self-register at the kiosk."""
+        RegistrantRepository.add_names(db_session, {"Removed Colleague"})
+        inactive = UserRepository.create(
+            db_session,
+            display_name="Removed Colleague",
+            uid_hmac=None,
+            encrypted_card_uid=None,
+        )
+        inactive.is_active = False
+        db_session.commit()
+        mock_context.pending_registration = None
+
+        resp = client.post("/api/register", json={"name": "Removed Colleague"})
+
+        assert resp.status_code == 403
+        assert mock_context.pending_registration is None
+
     def test_admin_register_accepts_any_name(
         self, client, db_session, mock_context, admin_user
     ):
@@ -596,7 +616,12 @@ class TestAdminDeviceOwnerApi:
                 "owner changed via admin",
                 admin_user.id,
             ),
-            (TransactionType.BORROW, second.id, "assigned via admin", None),
+            (
+                TransactionType.BORROW,
+                second.id,
+                "assigned via admin",
+                admin_user.id,
+            ),
         ]
 
     def test_owner_assigns_cardless_user_for_unknown_name(
@@ -627,11 +652,38 @@ class TestAdminDeviceOwnerApi:
     def test_owner_reactivates_deactivated_user(
         self, client, mock_context, admin_user, test_devices, db_session
     ):
-        """A soft-removed named user is reactivated rather than duplicated."""
+        """A soft-removed cardless user is reactivated rather than duplicated."""
         device = test_devices[0]
         retired = UserRepository.create(
             db_session,
-            display_name="Retired User",
+            display_name="Retired Cardless User",
+            uid_hmac=None,
+            encrypted_card_uid=None,
+        )
+        retired.is_active = False
+        db_session.commit()
+        mock_context.session_mgr.start_session(admin_user)
+
+        resp = client.post(
+            f"/api/admin/devices/{device.id}/owner",
+            json={"owner": "Retired Cardless User"},
+        )
+
+        assert resp.status_code == 200
+        db_session.expire_all()
+        assert device.current_borrower_id == retired.id
+        assert retired.is_active is True
+        assert retired.uid_hmac is None
+        assert len(UserRepository.list_all(db_session)) == 2  # admin + retired
+
+    def test_owner_refuses_deactivated_user_with_card(
+        self, client, mock_context, admin_user, test_devices, db_session
+    ):
+        """An inactive user who still has a bound card stays inactive (400)."""
+        device = test_devices[0]
+        retired = UserRepository.create(
+            db_session,
+            display_name="Removed Carded User",
             uid_hmac="hmac-retired",
             encrypted_card_uid="encrypted_retired",
         )
@@ -641,14 +693,83 @@ class TestAdminDeviceOwnerApi:
 
         resp = client.post(
             f"/api/admin/devices/{device.id}/owner",
-            json={"owner": "Retired User"},
+            json={"owner": "Removed Carded User"},
+        )
+
+        assert resp.status_code == 400
+        assert "removed" in resp.json()["detail"].lower()
+        db_session.expire_all()
+        assert retired.is_active is False
+        assert device.status == DeviceStatus.AVAILABLE
+        assert device.current_borrower_id is None
+
+    def test_owner_refreshes_device_under_lock_and_logs_calibration_warning(
+        self,
+        client,
+        mock_context,
+        admin_user,
+        test_user,
+        test_devices,
+        db_session,
+        monkeypatch,
+    ):
+        """Device state is re-read inside USER_STATE_LOCK, and overdue cal warns."""
+        from datetime import date, timedelta
+        from smart_locker.services import owner_edit as owner_edit_mod
+
+        device = test_devices[0]
+        device.calibration_due = date.today() - timedelta(days=5)
+        second = UserRepository.create(
+            db_session,
+            display_name="Second User",
+            uid_hmac="hmac-second",
+            encrypted_card_uid="encrypted_second",
+        )
+        db_session.commit()
+        mock_context.session_mgr.start_session(admin_user)
+
+        orig_find_by_pm = DeviceRepository.find_by_pm
+
+        def _find_by_pm_then_concurrent_borrow(session, pm):
+            loaded = orig_find_by_pm(session, pm)
+            if loaded is not None:
+                # Simulate a kiosk borrow committing after find_by_pm read
+                # device as AVAILABLE, before _apply_locker_owner_sqlite
+                # enters USER_STATE_LOCK.
+                session.connection().exec_driver_sql(
+                    "UPDATE devices SET status = 'BORROWED', current_borrower_id = :uid "
+                    "WHERE id = :did",
+                    {"uid": test_user.id, "did": loaded.id},
+                )
+            return loaded
+
+        monkeypatch.setattr(
+            owner_edit_mod.DeviceRepository,
+            "find_by_pm",
+            _find_by_pm_then_concurrent_borrow,
+        )
+
+        resp = client.post(
+            f"/api/admin/devices/{device.id}/owner",
+            json={"owner": "Second User"},
         )
 
         assert resp.status_code == 200
         db_session.expire_all()
-        assert device.current_borrower_id == retired.id
-        assert retired.is_active is True
-        assert len(UserRepository.list_all(db_session)) == 2  # admin + retired
+        assert device.status == DeviceStatus.BORROWED
+        assert device.current_borrower_id == second.id
+
+        logs = db_session.execute(select(TransactionLog)).scalars().all()
+        assert len(logs) == 2
+        assert logs[0].transaction_type == TransactionType.RETURN
+        assert logs[0].user_id == test_user.id
+        assert logs[0].notes == "owner changed via admin"
+        assert logs[0].performed_by_id == admin_user.id
+        assert logs[1].transaction_type == TransactionType.BORROW
+        assert logs[1].user_id == second.id
+        assert logs[1].performed_by_id == admin_user.id
+        assert "assigned via admin;" in (logs[1].notes or "")
+        assert "overdue" in (logs[1].notes or "").lower()
 
     @pytest.mark.parametrize("clear", ["", "Available", "Locker"])
     def test_owner_clear_returns_device_to_locker(

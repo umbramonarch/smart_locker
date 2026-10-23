@@ -116,7 +116,7 @@ class User(Base):
         back_populates="user", foreign_keys="[TransactionLog.user_id]"
     )
 
-    __table_args__ = (Index("ix_users_uid_hmac", "uid_hmac"),)
+    __table_args__ = (Index("ix_users_uid_hmac", "uid_hmac", unique=True),)
 
 
 class Registrant(Base):

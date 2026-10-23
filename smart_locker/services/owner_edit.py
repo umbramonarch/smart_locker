@@ -26,6 +26,7 @@ from smart_locker.database.repositories import (
     TransactionRepository,
     UserRepository,
 )
+from smart_locker.services.calibration import calibration_fields
 from smart_locker.services.locker_service import USER_STATE_LOCK
 from smart_locker.sync.location_writeback import (
     schedule_write_location,
@@ -103,7 +104,8 @@ def owner_choices(session: Session) -> list[str]:
 
     _add(in_locker_token())
     for user in UserRepository.list_all(session):
-        _add(user.display_name)
+        if user.is_active:
+            _add(user.display_name)
     for registrant in RegistrantRepository.get_all(session):
         _add(registrant.display_name)
     return names
@@ -122,6 +124,7 @@ def _apply_locker_owner_sqlite(
         tuple[str, str]: ``(effective_owner, excel_location)``.
     """
     with USER_STATE_LOCK:
+        session.refresh(device)
         if _is_return_to_locker(name):
             if (
                 device.status == DeviceStatus.BORROWED
@@ -148,6 +151,10 @@ def _apply_locker_owner_sqlite(
                     role="user",
                 )
             elif not user.is_active:
+                if user.uid_hmac is not None:
+                    raise InvalidOwnerRequest(
+                        f"User '{user.display_name}' was removed; re-add them first."
+                    )
                 user.is_active = True
                 session.flush()
 
@@ -167,12 +174,19 @@ def _apply_locker_owner_sqlite(
                         notes="owner changed via admin",
                         performed_by_id=performed_by_id,
                     )
+                cal = calibration_fields(device.calibration_due)
+                cal_state = cal["calibration_state"]
+                cal_warn = cal["calibration_warning"]
+                borrow_notes = "assigned via admin"
+                if cal_state in ("due", "overdue") and cal_warn:
+                    borrow_notes = f"{borrow_notes}; {cal_warn}"
                 DeviceRepository.borrow(session, device, user.id)
                 TransactionRepository.log_borrow(
                     session,
                     user.id,
                     device.id,
-                    notes="assigned via admin",
+                    notes=borrow_notes,
+                    performed_by_id=performed_by_id,
                 )
             effective_owner = user.display_name
             excel_location = user.display_name

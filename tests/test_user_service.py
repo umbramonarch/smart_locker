@@ -335,6 +335,21 @@ class TestCardlessUsers:
 
         assert len(UserRepository.list_all(db_session)) == 1
 
+    def test_enroll_user_as_admin_upgrades_cardless_user_role(
+        self, db_session, enc_key, hmac_key
+    ):
+        """Claiming a cardless user with role='admin' upgrades their role."""
+        cardless = _cardless(db_session, "Admin Colleague")
+        assert cardless.role == UserRole.USER
+        svc = UserService(enc_key, hmac_key)
+
+        user = svc.enroll_user(
+            db_session, "Admin Colleague", CARD_UID, role="admin"
+        )
+
+        assert user.id == cardless.id
+        assert user.role == UserRole.ADMIN
+
     def test_deactivate_cardless_user_with_active_loan_refused(self, db_session):
         """A pending-card holder's assigned device blocks soft removal."""
         cardless = _cardless(db_session, "Vacation Colleague")

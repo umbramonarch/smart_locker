@@ -372,11 +372,19 @@ def start_registration(
             detail="A card is already registered for this name.",
         )
 
-    # Allow self-registration for approved names, and for cardless users so
-    # they can claim their pending-card row by tapping their NFC card.
+    # Allow self-registration for approved names, and for active cardless users
+    # so they can claim their pending-card row by tapping their NFC card.
+    # Deactivated cardless users cannot self-register without an admin.
     registrant = RegistrantRepository.find_by_name(db, clean_name)
-    if registrant is None and not (
-        existing_user is not None and existing_user.uid_hmac is None
+    if (
+        existing_user is not None and not existing_user.is_active
+    ) or (
+        registrant is None
+        and not (
+            existing_user is not None
+            and existing_user.uid_hmac is None
+            and existing_user.is_active
+        )
     ):
         raise HTTPException(
             status_code=403,

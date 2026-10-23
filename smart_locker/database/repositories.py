@@ -110,6 +110,7 @@ class UserRepository:
         user: User,
         uid_hmac: str,
         encrypted_card_uid: str,
+        role: str | None = None,
     ) -> User:
         """Bind physical NFC card credentials onto an existing (cardless) user row.
 
@@ -121,6 +122,7 @@ class UserRepository:
             user: Existing User row to update.
             uid_hmac: HMAC-SHA256 digest of the card UID.
             encrypted_card_uid: AES-256-GCM encrypted card UID.
+            role: Optional role ("user" or "admin") to apply when claiming the row.
 
         Returns:
             The updated User object.
@@ -128,6 +130,10 @@ class UserRepository:
         user.uid_hmac = uid_hmac
         user.encrypted_card_uid = encrypted_card_uid
         user.is_active = True
+        if role is not None and (
+            UserRole(role) == UserRole.ADMIN or user.role != UserRole.ADMIN
+        ):
+            user.role = UserRole(role)
         session.flush()
         logger.info("Bound card to existing user: %s (id=%d)", user.display_name, user.id)
         return user
@@ -730,14 +736,17 @@ class TransactionRepository:
         user_id: int,
         device_id: int,
         notes: str | None = None,
+        performed_by_id: int | None = None,
     ) -> TransactionLog:
-        """Record a borrow transaction.
+        """Record a borrow transaction, optionally with admin performer.
 
         Args:
             session: Active database session.
             user_id: ID of the borrowing user.
             device_id: ID of the borrowed device.
             notes: Optional notes for the transaction.
+            performed_by_id: ID of the admin who assigned the loan on behalf
+                of the borrower (None if self-borrow).
 
         Returns:
             Created TransactionLog entry.
@@ -747,10 +756,19 @@ class TransactionRepository:
             device_id=device_id,
             transaction_type=TransactionType.BORROW,
             notes=notes,
+            performed_by_id=performed_by_id,
         )
         session.add(txn)
         session.flush()
-        logger.info("Logged BORROW: user=%d device=%d", user_id, device_id)
+        if performed_by_id is not None:
+            logger.info(
+                "Logged BORROW: user=%d device=%d (admin=%d)",
+                user_id,
+                device_id,
+                performed_by_id,
+            )
+        else:
+            logger.info("Logged BORROW: user=%d device=%d", user_id, device_id)
         return txn
 
     @staticmethod

@@ -210,10 +210,14 @@ async function _fetchTablesWork() {
 
 /**
  * Load dropdown names (registered users + registrants + in-locker token),
- * merged with active user names from the 5-tap overlay cache and distinct
- * non-empty Inventory locations — deduplicated case-insensitively.
+ * merged with active user names from the 5-tap overlay cache and (for
+ * non-locker catalog rows only) distinct non-empty Inventory locations —
+ * deduplicated case-insensitively.
+ *
+ * @param {boolean} [lockerDevice=false] - When true, omit free-form Inventory
+ *   place names (e.g. "Repair") so they are not suggested as locker borrowers.
  */
-async function fetchOwners() {
+async function fetchOwners(lockerDevice = false) {
   try {
     const res = await fetch('/api/dashboard/owners');
     if (!res.ok) return;
@@ -232,7 +236,9 @@ async function fetchOwners() {
     };
     (Array.isArray(data.names) ? data.names : []).forEach(add);
     usersData.filter(u => u && u.is_active).forEach(u => add(u.display_name));
-    inventoryData.forEach(d => add(d && d.location));
+    if (!lockerDevice) {
+      inventoryData.forEach(d => add(d && d.location));
+    }
     ownerNames = merged;
     fillOwnerDatalist();
   } catch (_) { /* keep last names */ }
@@ -535,7 +541,7 @@ function openOwnerDialog(pm, current, isLocker = false) {
     err.textContent = '';
     err.style.display = 'none';
   }
-  fetchOwners();
+  fetchOwners(lockerDevice);
   if (dialog) dialog.hidden = false;
   if (input) input.focus();
 }

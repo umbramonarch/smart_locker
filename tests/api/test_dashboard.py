@@ -537,6 +537,7 @@ class TestDashboardOwnerEditApi:
         render_devices = _js_function(src, "renderDevices")
         overlay = _js_function(src, "renderAdminOverlay")
         open_dialog = _js_function(src, "openOwnerDialog")
+        fetch_owners = _js_function(src, "fetchOwners")
 
         # Inventory Location and Locker borrower cells are both editable.
         assert "ownerCell(d.pm_number, d.location, d.in_locker)" in render_inventory
@@ -545,6 +546,8 @@ class TestDashboardOwnerEditApi:
         # The one-click return-to-locker button exists for locker devices…
         assert "owner-return-locker" in open_dialog
         assert "returnBtn.hidden = !lockerDevice" in open_dialog
+        assert "fetchOwners(lockerDevice)" in open_dialog
+        assert "if (!lockerDevice)" in fetch_owners
         # …and is wired to a blank-owner POST.
         assert "document.getElementById('owner-return-locker')" in src
         assert "returnLockerBtn.addEventListener('click'" in src
