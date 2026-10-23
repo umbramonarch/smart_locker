@@ -780,8 +780,10 @@ it still asks for a work card first.
 1. **Tap your work card** → the reader reads the UID → the system authenticates you → the
    scan-first main menu appears.
 2. **Tap the NFC sticker on the device** (auto borrow/return) **or** open **Locker**
-   (what's in / what's out) or **Return** on screen. After a return, the same slot
-   overlay appears. The session stays open so several devices can be tagged in one login.
+   (what's in / what's out) or **Return** on screen. After both a borrow and a return,
+   the same slot overlay appears — **Take from slot N** on borrow (with the PM badge and
+   any calibration warning), **Put in slot N** on return (with the PM badge). The session
+   stays open so several devices can be tagged in one login.
 3. **The session ends** via the **End Session** button, a **work-card tap** (a device
    sticker does not log you out), or the **inactivity timeout** (120 seconds of no touch —
    a silent security backstop).
@@ -805,7 +807,10 @@ it still asks for a work card first.
 - **Return** — the same grid (PM on each card), with your own borrowed items highlighted.
   Confirming a return shows the slot overlay.
 - **Device detail** (overlay) — photo, PM, type, serial, and a confirm button.
-- **Return slot** (overlay) — after any successful return: device name and **Put in slot N**.
+- **Borrow/Return slot** (overlay) — after any successful borrow **and** return: a
+  **BORROWED** / **RETURNED** badge, device name, PM badge, **Take from slot N** /
+  **Put in slot N**, and — on borrow — any calibration warning. Auto-closes after 4 s;
+  tap anywhere to continue.
 - **Inactivity warning** (overlay) — a countdown with a "Stay Active" button.
 - **Hidden admin panel** (overlay) — opened by tapping the idle clock 5 times. Shortcuts for
   Locker, Return, **Sync source**, Register user, **Register Device**, **Export to Excel**,
@@ -1194,7 +1199,7 @@ visible at a time, and JavaScript decides which:
 | `screen-return` | Device grid for returning |
 | `overlay-device-detail` | Device detail popup |
 | `overlay-inactivity` | Countdown warning |
-| `overlay-slot` | After return: put in slot N |
+| `overlay-slot` | After borrow/return: take from / put in slot N |
 | `overlay-admin` | Hidden admin panel (5× clock tap) |
 
 ### style.css — appearance

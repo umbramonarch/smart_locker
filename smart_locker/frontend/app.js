@@ -252,7 +252,14 @@ async function apiReturn(device_id) {
     await sleep(480); // simulate return API round-trip
     const d = S.devices.find(x => x.id === device_id);
     if (d) { d.status = 'available'; d.borrower_name = null; }
-    return { success: true, message: `${d?.name ?? 'Device'} returned.` };
+    return {
+      success: true,
+      message: `${d?.name ?? 'Device'} returned.`,
+      device_id: d?.id ?? device_id,
+      device_name: d?.name ?? 'Device',
+      pm_number: d?.pm_number ?? null,
+      locker_slot: d?.locker_slot ?? null,
+    };
   }
   const res = await fetch(`/api/devices/${device_id}/return`, { method: 'POST' });
   return await res.json();
@@ -637,6 +644,7 @@ function armIdle() {
 function showInactivity() {
   if (S.updating) return;
   blurActiveInput();
+  dismissSlotOverlay();
   S.prevScreen = S.screen;
   const overlay = document.getElementById('overlay-inactivity');
   overlay.style.display = '';
@@ -1420,8 +1428,8 @@ function closeDetail() {
 
 /**
  * Execute the borrow or return action for the currently selected device. Disables
- * the button during the request. Successful returns show the slot overlay;
- * other outcomes show a toast. Then refreshes the grid.
+ * the button during the request. Successful borrows and returns show the full-screen
+ * slot confirmation overlay; failures show a toast. Then refreshes the grid.
  * @returns {Promise<void>}
  */
 async function confirmAction() {
@@ -1438,13 +1446,35 @@ async function confirmAction() {
 
   const wasReturn = S.mode === 'return';
   closeDetail();
-  if (wasReturn && result.success) {
-    showSlotOverlay(dev.name, dev.locker_slot);
+  if (result.success) {
+    const cached = S.devices.find(d => d.id === dev.id);
+    if (cached) {
+      if (wasReturn) {
+        cached.status = 'available';
+        cached.borrower_name = null;
+      } else {
+        cached.status = 'borrowed';
+        cached.borrower_name = 'You';
+      }
+      setMenuBorrowCount(S.devices);
+    }
+    if (wasReturn) {
+      showSlotOverlay(result.device_name || dev.name, result.locker_slot ?? dev.locker_slot, {
+        pm_number: result.pm_number ?? dev.pm_number,
+      });
+    } else {
+      showBorrowOverlay({
+        ...dev,
+        ...result,
+        device_name: result.device_name || dev.name,
+        pm_number: result.pm_number ?? dev.pm_number,
+        locker_slot: result.locker_slot ?? dev.locker_slot,
+        calibration_state: result.calibration_state ?? calState(dev),
+        calibration_warning: result.calibration_warning ?? calWarningText(dev),
+      });
+    }
   } else {
-    const msg = (!wasReturn && result.success && result.calibration_warning)
-      ? `${result.message} ${result.calibration_warning}`
-      : result.message;
-    showToast(msg, result.success ? 'success' : 'error');
+    showToast(result.message, 'error');
   }
 
   if (S.mode === 'borrow') openBorrow();
@@ -1471,7 +1501,7 @@ function showToast(msg, type = '') {
 }
 
 /* ============================================================
-   RETURN SLOT OVERLAY — put the device in its locker slot
+   ACTION SLOT OVERLAY — confirm borrow or return with locker slot
 ============================================================ */
 /** @type {number|undefined} Timeout handle for auto-hiding the slot overlay */
 let slotOverlayTimer;
@@ -1479,41 +1509,116 @@ let slotOverlayTimer;
 let slotHideTimer;
 
 /**
- * Show a full-screen overlay with the device name and locker slot after a
- * successful return (idle tap, main-menu sticker, or Return screen confirm).
+ * Show a full-screen overlay with the device name, PM ID, locker slot, and optional
+ * calibration warning after a successful borrow or return (NFC sticker tap or
+ * touch confirm).
  * @param {string} name - Device display name.
  * @param {number|null|undefined} slot - Physical locker slot, if assigned.
+ * @param {Object} [opts={}] - Action options: action ('borrow'|'return'), pm_number,
+ *   calibration_warning, calibration_state.
  */
-function showSlotOverlay(name, slot) {
+function showSlotOverlay(name, slot, opts = {}) {
   const overlay = document.getElementById('overlay-slot');
   if (!overlay) return;
   blurActiveInput();
+  const isBorrow = opts.action === 'borrow';
+
+  const badgeEl = document.getElementById('slot-action-badge');
+  if (badgeEl) {
+    badgeEl.textContent = isBorrow ? 'BORROWED' : 'RETURNED';
+    badgeEl.className = 'slot-return-label slot-action-badge ' + (isBorrow ? 'borrow' : 'return');
+  }
+
   document.getElementById('slot-return-name').textContent = name || 'Device';
+
+  const pmEl = document.getElementById('slot-device-pm');
+  if (pmEl) {
+    if (typeof opts.pm_number === 'string' && opts.pm_number.trim()) {
+      pmEl.textContent = opts.pm_number;
+      pmEl.classList.remove('hidden');
+    } else {
+      pmEl.textContent = '—';
+      pmEl.classList.add('hidden');
+    }
+  }
+
   const putEl = document.getElementById('slot-return-put');
   const numEl = document.getElementById('slot-return-num');
   if (slot != null) {
-    putEl.textContent = 'Put in slot';
+    putEl.textContent = isBorrow ? 'Take from slot' : 'Put in slot';
     putEl.style.display = '';
-    numEl.textContent = String(slot);
     numEl.style.display = '';
+    numEl.className = 'slot-return-number ' + (isBorrow ? 'borrow' : 'return');
+    const prevSlotStr = numEl.dataset.slotValue || '';
+    const nextSlotStr = String(slot);
+    if (
+      overlay.classList.contains('visible') &&
+      !overlay.classList.contains('hidden-left') &&
+      !PERF.lite &&
+      prevSlotStr &&
+      prevSlotStr.length === nextSlotStr.length
+    ) {
+      updateSlotNumber(numEl, prevSlotStr);
+      updateSlotNumber(numEl, slot);
+    } else {
+      numEl.dataset.slotValue = nextSlotStr;
+      numEl.textContent = nextSlotStr;
+    }
   } else {
     putEl.style.display = 'none';
     numEl.style.display = 'none';
+    delete numEl.dataset.slotValue;
   }
+
+  const calEl = document.getElementById('slot-cal-warning');
+  if (calEl) {
+    if (isBorrow && opts.calibration_warning) {
+      calEl.textContent = opts.calibration_warning;
+      const stateCls = opts.calibration_state ? ' cal-' + opts.calibration_state : '';
+      calEl.className = 'slot-cal-warning' + stateCls;
+    } else {
+      calEl.textContent = '';
+      calEl.className = 'slot-cal-warning hidden';
+    }
+  }
+
   clearTimeout(slotOverlayTimer);
   clearTimeout(slotHideTimer);
+  slotHideTimer = undefined;
   overlay.classList.remove('hidden-left');
   overlay.style.display = '';
-  requestAnimationFrame(() => requestAnimationFrame(() => overlay.classList.add('visible')));
-  slotOverlayTimer = setTimeout(dismissSlotOverlay, 8000);
+  if (overlay.classList.contains('visible')) {
+    overlay.classList.add('visible');
+  } else {
+    requestAnimationFrame(() => requestAnimationFrame(() => overlay.classList.add('visible')));
+  }
+  slotOverlayTimer = setTimeout(dismissSlotOverlay, 4000);
 }
 
 /**
- * Hide the return-slot overlay. Safe to call when it is already hidden.
+ * Show the full-screen confirmation overlay for a borrowed device.
+ * @param {Object} [data={}] - Borrow response or SSE device_action payload.
+ */
+function showBorrowOverlay(data = {}) {
+  showSlotOverlay(
+    data.device_name || data.name,
+    data.locker_slot ?? data.slot,
+    {
+      action: 'borrow',
+      pm_number: data.pm_number,
+      calibration_warning: data.calibration_warning,
+      calibration_state: data.calibration_state,
+    }
+  );
+}
+
+/**
+ * Hide the action-slot overlay. Safe to call when it is already hidden.
  */
 function dismissSlotOverlay() {
   clearTimeout(slotOverlayTimer);
   clearTimeout(slotHideTimer);
+  slotHideTimer = undefined;
   const overlay = document.getElementById('overlay-slot');
   if (!overlay || overlay.style.display === 'none') return;
   if (!overlay.classList.contains('visible')) {
@@ -1521,10 +1626,12 @@ function dismissSlotOverlay() {
     return;
   }
   overlay.classList.add('hidden-left');
+  const hideMs = PERF.lite ? 200 : 710;
   slotHideTimer = setTimeout(() => {
     overlay.classList.remove('visible', 'hidden-left');
     overlay.style.display = 'none';
-  }, 710);
+    slotHideTimer = undefined;
+  }, hideMs);
 }
 
 /* ============================================================
@@ -1541,6 +1648,7 @@ let handoverHideTimer;
 function openHandover(data) {
   if (S.updating) return;
   blurActiveInput();
+  dismissSlotOverlay();
   handoverData = data;
   S.handoverDeviceId = data.device_id;
   const msgEl = document.getElementById('handover-msg');
@@ -1818,6 +1926,7 @@ function showRegisterStep(stepId) {
  * @returns {Promise<void>}
  */
 async function openRegister() {
+  dismissSlotOverlay();
   selectedRegistrantName = null;
   clearInterval(registerCountdownTimer);
   clearAfterRegisterTimer();
@@ -2070,6 +2179,7 @@ function toggleAdminPanel() {
  */
 async function openAdminPanel() {
   blurActiveInput();
+  dismissSlotOverlay();
   const wasIdle = S.screen === 'idle';
   if (wasIdle) S.screen = 'admin';
   armIdle();
@@ -2671,6 +2781,7 @@ function closeRegisterDevice() {
  * @returns {Promise<void>}
  */
 async function adminRegisterDevice() {
+  dismissSlotOverlay();
   closeAdminPanel();
   blurActiveInput();
   await sleep(300);
@@ -3792,13 +3903,13 @@ function connectSSE() {
     if (S.updating) return;
     const data = JSON.parse(e.data);
     keepSessionAliveFromTag();
-    if (data.success && data.action === 'return') {
-      showSlotOverlay(data.device_name, data.locker_slot);
+    if (data.success && data.action === 'borrow') {
+      showBorrowOverlay(data);
+    } else if (data.success && data.action === 'return') {
+      showSlotOverlay(data.device_name, data.locker_slot, { pm_number: data.pm_number });
     } else {
-      const msg = (data.success && data.calibration_warning)
-        ? `${data.message || ''} ${data.calibration_warning}`.trim()
-        : (data.message || '');
-      showToast(msg, data.success ? 'success' : 'error');
+      dismissSlotOverlay();
+      showToast(data.message || '', data.success ? 'success' : 'error');
     }
     if (S.user) refreshAfterDeviceAction(data);
   });

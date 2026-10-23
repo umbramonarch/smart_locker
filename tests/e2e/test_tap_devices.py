@@ -30,6 +30,8 @@ TAG_MAINTENANCE = "0A20000007"
 TAG_CAL_DUE = "0A20000008"
 TAG_HANDOVER_CAL = "0A20000009"
 TAG_HANDOVER_LIMIT = "0A2000000A"
+TAG_MULTI_OK = "0A2000000C"
+TAG_MULTI_LATE = "0A2000000D"
 
 
 def _login(h, card_uid: str) -> dict:
@@ -99,7 +101,11 @@ def test_session_tap_on_available_tag_borrows_device(e2e):
     assert payload["message"] == "Scope borrowed."
     assert payload["device_id"] == device_id
     assert payload["device_name"] == "Scope"
+    assert payload["pm_number"] == "PM-9002"
     assert payload["locker_slot"] == 22
+    # No calibration date: both calibration overlay fields are None.
+    assert payload["calibration_state"] is None
+    assert payload["calibration_warning"] is None
     assert payload["borrowed_count"] == 1
     assert payload["max_borrows"] == 15
 
@@ -137,6 +143,8 @@ def test_session_tap_on_own_borrowed_tag_returns_device(e2e):
     assert returned["action"] == "return"
     assert returned["message"] == "Camera returned."
     assert returned["device_id"] == device_id
+    assert returned["device_name"] == "Camera"
+    assert returned["pm_number"] == "PM-9003"
     assert returned["locker_slot"] == 23
     assert returned["borrowed_count"] == 0
     assert returned["max_borrows"] == 15
@@ -327,6 +335,60 @@ def test_session_tap_on_cal_due_tag_borrows_with_warning(e2e):
     assert txns[0]["type"] == TransactionType.BORROW
     assert "Warning: Calibration is due today" in (txns[0]["notes"] or "")
 
+    assert h.client.get("/api/session").json()["active"] is True
+
+
+def test_rapid_multi_device_tag_borrows_emit_full_overlay_payloads(e2e):
+    """Two back-to-back sticker borrows in one session each emit a full
+    device_action overlay payload with incrementing borrowed_count."""
+    from datetime import date, timedelta
+
+    h = e2e()
+    add_user(h, CARD_USER, display_name="Rapid Borrower")
+    ok_id = add_device(
+        h, name="Meter OK", pm_number="PM-9401", locker_slot=31,
+        tag_uid=TAG_MULTI_OK,
+    )
+    due = date.today() - timedelta(days=1)
+    late_id = add_device(
+        h, name="Meter Late", pm_number="PM-9402", locker_slot=32,
+        tag_uid=TAG_MULTI_LATE, calibration_due=due,
+    )
+
+    _login(h, CARD_USER)
+
+    # First tap: OK calibration device.
+    h.tap(TAG_MULTI_OK)
+    first = h.wait_event("device_action")
+    assert first["success"] is True
+    assert first["action"] == "borrow"
+    assert first["device_id"] == ok_id
+    assert first["device_name"] == "Meter OK"
+    assert first["pm_number"] == "PM-9401"
+    assert first["locker_slot"] == 31
+    assert first["calibration_state"] is None
+    assert first["calibration_warning"] is None
+    assert first["borrowed_count"] == 1
+
+    # Second tap, no re-login: overdue-calibration device still borrows, and
+    # the slot overlay payload carries its warning plus the new count.
+    h.tap(TAG_MULTI_LATE)
+    second = h.wait_event("device_action")
+    assert second["success"] is True
+    assert second["action"] == "borrow"
+    assert second["device_id"] == late_id
+    assert second["device_name"] == "Meter Late"
+    assert second["pm_number"] == "PM-9402"
+    assert second["locker_slot"] == 32
+    assert second["calibration_state"] == "overdue"
+    assert second["calibration_warning"] == (
+        f"Warning: Calibration is overdue by 1 day(s) (due {due.isoformat()})."
+    )
+    assert second["borrowed_count"] == 2
+
+    # Both units are out to the same user and the session stays open.
+    assert get_device(h, ok_id).status == DeviceStatus.BORROWED
+    assert get_device(h, late_id).status == DeviceStatus.BORROWED
     assert h.client.get("/api/session").json()["active"] is True
 
 
