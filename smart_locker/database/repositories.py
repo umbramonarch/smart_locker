@@ -14,7 +14,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from smart_locker.database.models import (
@@ -220,7 +220,8 @@ class UserRepository:
     ) -> User | None:
         """Case-insensitive lookup of a different user with the same name.
 
-        Active and inactive users both count.
+        Active and inactive users both count. When multiple rows match, an
+        active card-carrying user is preferred first, then lowest ID.
 
         Args:
             session: Active database session.
@@ -230,9 +231,17 @@ class UserRepository:
         Returns:
             A matching user other than ``exclude_user_id``, or None.
         """
-        stmt = select(User).where(
-            func.lower(User.display_name) == display_name.lower(),
-            User.id != exclude_user_id,
+        stmt = (
+            select(User)
+            .where(
+                func.lower(User.display_name) == display_name.strip().lower(),
+                User.id != exclude_user_id,
+            )
+            .order_by(
+                User.is_active.desc(),
+                User.uid_hmac.is_not(None).desc(),
+                User.id.asc(),
+            )
         )
         return session.execute(stmt).scalars().first()
 
@@ -320,6 +329,12 @@ class DeviceRepository:
             Device.status == DeviceStatus.BORROWED,
             Device.current_borrower_id == user_id,
         )
+        return list(session.execute(stmt).scalars().all())
+
+    @staticmethod
+    def find_all_by_borrower(session: Session, user_id: int) -> list[Device]:
+        """Return all devices whose ``current_borrower_id`` equals ``user_id``."""
+        stmt = select(Device).where(Device.current_borrower_id == user_id)
         return list(session.execute(stmt).scalars().all())
 
     @staticmethod
@@ -733,26 +748,32 @@ class TransactionRepository:
     @staticmethod
     def log_borrow(
         session: Session,
-        user_id: int,
+        user_id: int | None,
         device_id: int,
         notes: str | None = None,
         performed_by_id: int | None = None,
+        user_name_snapshot: str | None = None,
     ) -> TransactionLog:
         """Record a borrow transaction, optionally with admin performer.
 
         Args:
             session: Active database session.
-            user_id: ID of the borrowing user.
+            user_id: ID of the borrowing user (or None if detached).
             device_id: ID of the borrowed device.
             notes: Optional notes for the transaction.
             performed_by_id: ID of the admin who assigned the loan on behalf
                 of the borrower (None if self-borrow).
+            user_name_snapshot: Optional snapshot of borrower display name.
 
         Returns:
             Created TransactionLog entry.
         """
+        if user_name_snapshot is None and user_id is not None:
+            user = session.get(User, user_id)
+            user_name_snapshot = user.display_name if user is not None else None
         txn = TransactionLog(
             user_id=user_id,
+            user_name_snapshot=user_name_snapshot,
             device_id=device_id,
             transaction_type=TransactionType.BORROW,
             notes=notes,
@@ -762,38 +783,44 @@ class TransactionRepository:
         session.flush()
         if performed_by_id is not None:
             logger.info(
-                "Logged BORROW: user=%d device=%d (admin=%d)",
+                "Logged BORROW: user=%s device=%d (admin=%d)",
                 user_id,
                 device_id,
                 performed_by_id,
             )
         else:
-            logger.info("Logged BORROW: user=%d device=%d", user_id, device_id)
+            logger.info("Logged BORROW: user=%s device=%d", user_id, device_id)
         return txn
 
     @staticmethod
     def log_return(
         session: Session,
-        user_id: int,
+        user_id: int | None,
         device_id: int,
         notes: str | None = None,
         performed_by_id: int | None = None,
+        user_name_snapshot: str | None = None,
     ) -> TransactionLog:
         """Record a return transaction, optionally with admin performer.
 
         Args:
             session: Active database session.
-            user_id: ID of the original borrower.
+            user_id: ID of the original borrower (or None if detached/deleted).
             device_id: ID of the returned device.
             notes: Optional notes for the transaction.
             performed_by_id: ID of the admin who performed the return on
                 behalf of the borrower (None if self-return).
+            user_name_snapshot: Optional snapshot of borrower display name.
 
         Returns:
             Created TransactionLog entry.
         """
+        if user_name_snapshot is None and user_id is not None:
+            user = session.get(User, user_id)
+            user_name_snapshot = user.display_name if user is not None else None
         txn = TransactionLog(
             user_id=user_id,
+            user_name_snapshot=user_name_snapshot,
             device_id=device_id,
             transaction_type=TransactionType.RETURN,
             notes=notes,
@@ -803,11 +830,75 @@ class TransactionRepository:
         session.flush()
         if performed_by_id is not None:
             logger.info(
-                "Logged RETURN: user=%d device=%d (admin=%d)", user_id, device_id, performed_by_id
+                "Logged RETURN: user=%s device=%d (admin=%d)",
+                user_id,
+                device_id,
+                performed_by_id,
             )
         else:
-            logger.info("Logged RETURN: user=%d device=%d", user_id, device_id)
+            logger.info("Logged RETURN: user=%s device=%d", user_id, device_id)
         return txn
+
+    @staticmethod
+    def reassign_user_transactions(
+        session: Session, from_user_id: int, to_user: User
+    ) -> None:
+        """Bulk-reassign all transaction log references from one user to another.
+
+        Args:
+            session: Active database session.
+            from_user_id: ID of the user being deleted.
+            to_user: Surviving User entity receiving the transaction history.
+        """
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.user_id == from_user_id)
+            .values(
+                user_id=to_user.id,
+                user_name_snapshot=to_user.display_name,
+            )
+        )
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.performed_by_id == from_user_id)
+            .values(performed_by_id=to_user.id)
+        )
+        session.flush()
+
+    @staticmethod
+    def update_user_name_snapshot(
+        session: Session, user_id: int, display_name: str
+    ) -> None:
+        """Keep ``user_name_snapshot`` in sync when a live user is renamed."""
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.user_id == user_id)
+            .values(user_name_snapshot=display_name)
+        )
+        session.flush()
+
+    @staticmethod
+    def detach_user_transactions(
+        session: Session, user_id: int, display_name: str
+    ) -> None:
+        """Snapshot display name and null out user FKs on transaction logs.
+
+        Args:
+            session: Active database session.
+            user_id: ID of the user being deleted.
+            display_name: Display name to preserve in ``user_name_snapshot``.
+        """
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.user_id == user_id)
+            .values(user_name_snapshot=display_name, user_id=None)
+        )
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.performed_by_id == user_id)
+            .values(performed_by_id=None)
+        )
+        session.flush()
 
     @staticmethod
     def get_user_history(

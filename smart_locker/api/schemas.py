@@ -137,3 +137,11 @@ class UserRegisterBody(BaseModel):
 
     # Length is enforced after trimming in the service.
     display_name: str
+
+
+class UserDeleteBody(BaseModel):
+    """Optional body for permanent user deletion."""
+
+    model_config = {"extra": "forbid"}
+
+    reassign_to_user_id: int | None = None

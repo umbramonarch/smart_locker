@@ -6,6 +6,8 @@ Description: Tests for POST /api/dashboard/users/{user_id}/name — the public
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dashboard_users.py -v
 """
+from pathlib import Path
+
 from smart_locker.api.app_context import AppContext
 from smart_locker.database.models import DeviceStatus, UserRole
 from smart_locker.database.repositories import (
@@ -14,6 +16,19 @@ from smart_locker.database.repositories import (
     UserRepository,
 )
 from tests.api.helpers import catalog_workbook
+
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "smart_locker" / "frontend"
+
+
+def _dashboard_js() -> str:
+    """Read the dashboard.js source served to the network dashboard."""
+    return (FRONTEND_DIR / "dashboard.js").read_text(encoding="utf-8")
+
+
+def _js_function(src: str, name: str) -> str:
+    """Slice one top-level ``function name(...) { ... }`` out of JS source."""
+    start = src.index(f"function {name}(")
+    return src[start:src.index("\n}\n", start)]
 
 
 def _rename(client, user_id, payload):
@@ -629,3 +644,330 @@ class TestUserRegisterArm:
             ).status_code == 503
         finally:
             ctx_module.context = saved
+
+
+class TestUserReactivate:
+    """POST /api/dashboard/users/{user_id}/reactivate (Plan 07)."""
+
+    def test_reactivate_removed_user_and_idempotent(
+        self, client, db_session, test_user
+    ):
+        test_user.is_active = False
+        db_session.commit()
+
+        resp = client.post(f"/api/dashboard/users/{test_user.id}/reactivate")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "ok": True,
+            "id": test_user.id,
+            "reactivated": True,
+            "is_active": True,
+        }
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, test_user.id).is_active is True
+
+        # Calling again when already active is an idempotent 200.
+        again = client.post(f"/api/dashboard/users/{test_user.id}/reactivate")
+        assert again.status_code == 200
+        assert again.json()["is_active"] is True
+
+    def test_reactivate_missing_user_404(self, client):
+        assert client.post("/api/dashboard/users/9999/reactivate").status_code == 404
+
+    def test_reactivate_duplicate_active_name_409(
+        self, client, db_session, test_user
+    ):
+        test_user.is_active = False
+        UserRepository.create(
+            db_session, display_name=test_user.display_name.lower()
+        )
+        db_session.commit()
+
+        resp = client.post(f"/api/dashboard/users/{test_user.id}/reactivate")
+        assert resp.status_code == 409
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, test_user.id).is_active is False
+
+
+class TestUserPermanentDelete:
+    """DELETE /api/dashboard/users/{id} and POST /api/dashboard/users/{id}/delete (Plan 07)."""
+
+    def test_delete_standalone_user_returns_device_and_preserves_transaction_snapshot(
+        self,
+        client,
+        db_session,
+        test_user,
+        admin_user,
+        test_devices,
+        tmp_path,
+        monkeypatch,
+    ):
+        from openpyxl import load_workbook
+
+        from smart_locker.sync.location_writeback import flush_scheduled_writeback
+
+        path = catalog_workbook(
+            tmp_path,
+            [
+                ["Equipment", "Name", "Location"],
+                ["PM-001", "Oscilloscope", "Test User"],
+            ],
+        )
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+
+        user_id = test_user.id
+        dev_id = test_devices[0].id
+        DeviceRepository.borrow(db_session, test_devices[0], user_id)
+        TransactionRepository.log_borrow(
+            db_session, user_id, dev_id
+        )
+        db_session.commit()
+
+        resp = client.delete(f"/api/dashboard/users/{user_id}")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "ok": True,
+            "id": user_id,
+            "deleted": True,
+            "reassigned_to_user_id": None,
+        }
+
+        db_session.expunge_all()
+        assert UserRepository.find_by_id(db_session, user_id) is None
+
+        dev = DeviceRepository.find_by_id(db_session, dev_id)
+        assert dev.status == DeviceStatus.AVAILABLE
+        assert dev.current_borrower_id is None
+
+        flush_scheduled_writeback()
+        ws = load_workbook(path).active
+        assert ws.cell(row=2, column=3).value != "Test User"
+
+        txns = client.get("/api/dashboard/transactions").json()
+        assert len(txns) >= 2
+        assert all(t["user_name"] == "Test User" for t in txns)
+
+    def test_post_delete_endpoint_auto_merges_duplicate_placeholder(
+        self, client, db_session, test_user, test_devices
+    ):
+        target_id = test_user.id
+        target_name = test_user.display_name
+        dev_id = test_devices[0].id
+        dup = UserRepository.create(
+            db_session, display_name=f"  {target_name.upper()}  ".strip()
+        )
+        dup_id = dup.id
+        DeviceRepository.borrow(db_session, test_devices[0], dup_id)
+        TransactionRepository.log_borrow(db_session, dup_id, dev_id)
+        db_session.commit()
+
+        resp = client.post(f"/api/dashboard/users/{dup_id}/delete")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "ok": True,
+            "id": dup_id,
+            "deleted": True,
+            "reassigned_to_user_id": target_id,
+        }
+
+        db_session.expunge_all()
+        assert UserRepository.find_by_id(db_session, dup_id) is None
+        dev = DeviceRepository.find_by_id(db_session, dev_id)
+        assert dev.status == DeviceStatus.BORROWED
+        assert dev.current_borrower_id == target_id
+
+        txns = client.get("/api/dashboard/transactions").json()
+        assert txns[0]["user_name"] == target_name
+
+    def test_delete_explicit_reassign_body_and_query_param(
+        self, client, db_session, test_user, admin_user, test_devices
+    ):
+        typo1 = UserRepository.create(db_session, display_name="Typo One")
+        typo2 = UserRepository.create(db_session, display_name="Typo Two")
+        DeviceRepository.borrow(db_session, test_devices[0], typo1.id)
+        TransactionRepository.log_borrow(db_session, typo1.id, test_devices[0].id)
+        DeviceRepository.borrow(db_session, test_devices[1], typo2.id)
+        TransactionRepository.log_borrow(db_session, typo2.id, test_devices[1].id)
+        db_session.commit()
+
+        resp_body = client.post(
+            f"/api/dashboard/users/{typo1.id}/delete",
+            json={"reassign_to_user_id": test_user.id},
+        )
+        assert resp_body.status_code == 200
+        assert resp_body.json()["reassigned_to_user_id"] == test_user.id
+
+        resp_query = client.delete(
+            f"/api/dashboard/users/{typo2.id}?reassign_to_user_id={test_user.id}"
+        )
+        assert resp_query.status_code == 200
+        assert resp_query.json()["reassigned_to_user_id"] == test_user.id
+
+        db_session.expire_all()
+        assert DeviceRepository.find_by_id(
+            db_session, test_devices[0].id
+        ).current_borrower_id == test_user.id
+        assert DeviceRepository.find_by_id(
+            db_session, test_devices[1].id
+        ).current_borrower_id == test_user.id
+
+    def test_delete_unblocks_rename_and_new_registration(
+        self, client, db_session, test_user, admin_user, mock_context
+    ):
+        other = UserRepository.create(
+            db_session,
+            display_name="Other Person",
+            uid_hmac="hmac-other",
+            encrypted_card_uid="enc-other",
+        )
+        db_session.commit()
+
+        assert client.delete(f"/api/dashboard/users/{test_user.id}").status_code == 200
+
+        # Another user can now be renamed to the deleted user's name without 409
+        rename_resp = _rename(client, other.id, {"display_name": "Test User"})
+        assert rename_resp.status_code == 200
+
+        # Rename back so we can also verify arming registration with "Test User"
+        assert _rename(client, other.id, {"display_name": "Other Person"}).status_code == 200
+        arm_resp = client.post(
+            "/api/dashboard/users/register",
+            json={"display_name": "Test User"},
+        )
+        assert arm_resp.status_code == 200
+
+    def test_delete_last_active_admin_409_and_allowed_when_inactive_or_other_admin(
+        self, client, db_session, admin_user
+    ):
+        db_session.commit()
+        resp = client.delete(f"/api/dashboard/users/{admin_user.id}")
+        assert resp.status_code == 409
+        assert "last active admin" in resp.json()["detail"].lower()
+
+        inactive_admin = UserRepository.create(
+            db_session,
+            display_name="Inactive Admin",
+            uid_hmac="hmac-inact",
+            encrypted_card_uid="enc-inact",
+            role="admin",
+        )
+        inactive_admin.is_active = False
+        second_admin = UserRepository.create(
+            db_session,
+            display_name="Second Admin",
+            uid_hmac="hmac-sec",
+            encrypted_card_uid="enc-sec",
+            role="admin",
+        )
+        db_session.commit()
+
+        assert client.delete(f"/api/dashboard/users/{inactive_admin.id}").status_code == 200
+        assert client.delete(f"/api/dashboard/users/{admin_user.id}").status_code == 200
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, second_admin.id) is not None
+
+    def test_delete_invalid_reassign_target_400_and_missing_404(
+        self, client, db_session, test_user
+    ):
+        db_session.commit()
+        assert client.delete("/api/dashboard/users/9999").status_code == 404
+
+        self_resp = client.post(
+            f"/api/dashboard/users/{test_user.id}/delete",
+            json={"reassign_to_user_id": test_user.id},
+        )
+        assert self_resp.status_code == 400
+
+        missing_target = client.post(
+            f"/api/dashboard/users/{test_user.id}/delete",
+            json={"reassign_to_user_id": 9999},
+        )
+        assert missing_target.status_code == 404
+
+    def test_delete_ends_matching_kiosk_session_and_leaves_other_sessions(
+        self, client, db_session, mock_context, test_user, admin_user
+    ):
+        other = UserRepository.create(
+            db_session,
+            display_name=" Bystander ",
+            uid_hmac="hmac-bys",
+            encrypted_card_uid="enc-bys",
+        )
+        mock_context.session_mgr.start_session(test_user)
+        db_session.commit()
+
+        assert client.delete(f"/api/dashboard/users/{other.id}").status_code == 200
+        assert mock_context.session_mgr.current_session is not None
+        assert mock_context.session_mgr.current_session.user.id == test_user.id
+
+        assert client.delete(f"/api/dashboard/users/{test_user.id}").status_code == 200
+        assert mock_context.session_mgr.current_session is None
+
+    def test_delete_clears_matching_pending_registration_when_not_reassigned(
+        self, client, db_session, mock_context, admin_user
+    ):
+        cardless = UserRepository.create(db_session, display_name="Pending Person")
+        db_session.commit()
+
+        arm = client.post(
+            "/api/dashboard/users/register",
+            json={"display_name": "Pending Person"},
+        )
+        assert arm.status_code == 200
+        assert mock_context.pending_registration is not None
+        token = arm.json()["enrollment_id"]
+
+        del_resp = client.delete(f"/api/dashboard/users/{cardless.id}")
+        assert del_resp.status_code == 200
+        assert mock_context.pending_registration is None
+
+        # The dashboard-armed window reports cancelled instead of dangling
+        # as "pending" forever on the registration status poll.
+        status_resp = client.get(f"/api/dashboard/users/register/{token}")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["state"] == "cancelled"
+
+
+class TestDashboardJsUserManagementContract:
+    """dashboard.js renders every user row with reactivate/delete controls."""
+
+    def test_dashboard_js_renders_all_users_with_reactivate_and_delete(self):
+        """renderAdminOverlay keeps inactive rows visible (no is_active
+        filter) with Inactive/Deactivate/Reactivate/Delete controls, and
+        reactivateUser / deleteUserPermanently call their dashboard
+        endpoints via initEvents wiring."""
+        src = _dashboard_js()
+        overlay = _js_function(src, "renderAdminOverlay")
+        reactivate = _js_function(src, "reactivateUser")
+        delete_user = _js_function(src, "deleteUserPermanently")
+        init_events = _js_function(src, "initEvents")
+
+        # Every registered row is rendered — inactive users are sorted last,
+        # never filtered out of the admin overlay.
+        assert "usersData.filter(u => u.is_active)" not in overlay
+        assert "[...usersData]" in overlay
+
+        # Badges and per-row controls for both active and inactive users.
+        assert "Inactive" in overlay
+        assert "Deactivate" in overlay
+        assert "Reactivate" in overlay
+        assert "Delete" in overlay
+        assert "data-reactivate-id" in overlay
+        assert "data-delete-user-id" in overlay
+
+        # Reactivate and permanent delete hit the dashboard user endpoints.
+        assert "/api/dashboard/users/${userId}/reactivate" in reactivate
+        assert "/api/dashboard/users/${userId}/delete" in delete_user
+
+        # initEvents wires both row actions to their handlers.
+        assert "[data-reactivate-id]" in init_events
+        assert (
+            "reactivateUser(Number(reactivateBtn.dataset.reactivateId)"
+            in init_events
+        )
+        assert "[data-delete-user-id]" in init_events
+        assert (
+            "deleteUserPermanently(Number(deleteUserBtn.dataset.deleteUserId)"
+            in init_events
+        )
+

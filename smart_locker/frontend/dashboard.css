@@ -723,6 +723,34 @@ body {
   color: #ffc1c1;
 }
 
+/* Inactive (soft-deactivated) user rows stay visible but muted. */
+.user-row-inactive td {
+  opacity: 0.78;
+}
+
+.admin-user-reactivate {
+  border-color: rgba(96, 205, 152, 0.55);
+  color: #8fe0b5;
+}
+
+.admin-user-reactivate:hover {
+  border-color: #60cd98;
+  background: rgba(96, 205, 152, 0.1);
+  color: #b8f0d4;
+}
+
+/* Permanent delete is the strongest danger action in the table. */
+.admin-user-delete {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+
+.admin-user-delete:hover {
+  border-color: #ef4444;
+  background: #ef4444;
+  color: #ffffff;
+}
+
 /* Card / loan badges in the Registered Users table. */
 .user-card-badge {
   display: inline-block;
@@ -745,6 +773,11 @@ body {
 .user-card-badge.pending {
   background: var(--status-borrowed-bg);
   color: var(--status-borrowed);
+}
+
+.user-card-badge.inactive {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
 }
 
 .user-loan-badge {

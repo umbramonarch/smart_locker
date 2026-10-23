@@ -8,7 +8,12 @@ Description: Migration tests for scripts/migrate_db.py — the locker_slot index
              uid_hmac / encrypted_card_uid still carry NOT NULL: cardless
              users then insert, non-NULL uid_hmac stays unique, rows and
              timestamps survive, a failure mid-rebuild leaves the legacy
-             table intact, and a second run is a no-op.
+             table intact, and a second run is a no-op. The transaction_logs
+             table is rebuilt when user_id still carries NOT NULL: user_id
+             becomes nullable with ON DELETE SET NULL, user_name_snapshot is
+             backfilled from users.display_name, ix_transaction_logs_timestamp
+             is created, a failure mid-rebuild leaves the legacy table intact
+             with foreign_keys restored, and a second run is a no-op.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_migrate_db.py -v
        Uses a temp SQLite file; monkeypatches migrate_db.DB_PATH.
@@ -522,4 +527,350 @@ def test_nullable_users_missing_index_is_created(tmp_path, monkeypatch, capsys):
     row = next((r for r in rows if r[1] == "ix_users_uid_hmac"), None)
     assert row is not None and row[2] == 1
     assert len(_users_rows(db)) == 1
+
+
+def _transaction_logs_legacy_db(path):
+    """Create a legacy transaction_logs schema with NOT NULL user_id and 2 rows."""
+    con = sqlite3.connect(path)
+    _devices_table(con)
+    con.execute(
+        "INSERT INTO devices (pm_number, name, device_type, locker_slot) "
+        "VALUES ('PM-10', 'Oscilloscope', 'Instrument', 1)"
+    )
+    con.execute("""
+        CREATE TABLE users (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            display_name VARCHAR(100) NOT NULL,
+            role VARCHAR(5) NOT NULL,
+            is_active BOOLEAN NOT NULL,
+            uid_hmac VARCHAR(64) UNIQUE,
+            encrypted_card_uid TEXT,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    """)
+    con.executemany(
+        "INSERT INTO users (display_name, role, is_active, uid_hmac, "
+        "encrypted_card_uid, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("Ada Lovelace", "admin", 1, "hmac-ada", "enc-ada",
+             "2024-01-01 10:00:00", "2024-01-02 10:00:00"),
+            ("Grace Hopper", "user", 1, "hmac-grace", "enc-grace",
+             "2024-01-03 10:00:00", "2024-01-04 10:00:00"),
+        ],
+    )
+    con.execute("""
+        CREATE TABLE transaction_logs (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id),
+            device_id INTEGER NOT NULL REFERENCES devices(id),
+            transaction_type VARCHAR(6) NOT NULL,
+            timestamp DATETIME NOT NULL,
+            notes TEXT,
+            performed_by_id INTEGER REFERENCES users(id)
+        )
+    """)
+    con.executemany(
+        "INSERT INTO transaction_logs (user_id, device_id, transaction_type, "
+        "timestamp, notes, performed_by_id) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (2, 1, "borrow", "2024-02-01 12:00:00", "Borrowed for lab", None),
+            (2, 1, "return", "2024-02-02 15:30:00", "Admin return", 1),
+        ],
+    )
+    con.commit()
+    con.close()
+
+
+def _txn_notnull(path, column):
+    """notnull flag for a transaction_logs column (None if missing)."""
+    con = sqlite3.connect(path)
+    rows = con.execute("PRAGMA table_info(transaction_logs)").fetchall()
+    con.close()
+    row = next((r for r in rows if r[1] == column), None)
+    return bool(row[3]) if row else None
+
+
+def _txn_rows(path):
+    """All transaction_logs rows ordered by id."""
+    con = sqlite3.connect(path)
+    rows = con.execute(
+        "SELECT id, user_id, device_id, transaction_type, timestamp, "
+        "notes, performed_by_id, user_name_snapshot "
+        "FROM transaction_logs ORDER BY id"
+    ).fetchall()
+    con.close()
+    return rows
+
+
+def test_transaction_logs_rebuilt_nullable_with_snapshot_backfill(
+    tmp_path, monkeypatch, capsys
+):
+    """Legacy transaction_logs -> nullable user_id, backfilled snapshot, index."""
+    from scripts import migrate_db
+
+    db = tmp_path / "txn_old.db"
+    _transaction_logs_legacy_db(db)
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+
+    migrate_db.migrate()
+    out = capsys.readouterr().out
+    assert (
+        "REBUILD transaction_logs (user_id -> nullable, +user_name_snapshot)"
+        in out
+    )
+
+    assert _txn_notnull(db, "user_id") is False
+    assert _txn_notnull(db, "user_name_snapshot") is False
+    assert "ix_transaction_logs_timestamp" in _index_names(db)
+    assert "transaction_logs_new" not in _table_names(db)
+
+    assert _txn_rows(db) == [
+        (
+            1, 2, 1, "borrow", "2024-02-01 12:00:00",
+            "Borrowed for lab", None, "Grace Hopper",
+        ),
+        (
+            2, 2, 1, "return", "2024-02-02 15:30:00",
+            "Admin return", 1, "Grace Hopper",
+        ),
+    ]
+
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA foreign_keys = ON")
+    # Inserting a row with NULL user_id and a snapshot succeeds.
+    con.execute(
+        "INSERT INTO transaction_logs (user_id, device_id, transaction_type, "
+        "timestamp, notes, performed_by_id, user_name_snapshot) "
+        "VALUES (NULL, 1, 'borrow', '2024-02-03 09:00:00', NULL, NULL, 'Ghost User')"
+    )
+    # Deleting user 2 cascades ON DELETE SET NULL on user_id while keeping snapshot.
+    con.execute("DELETE FROM users WHERE id = 2")
+    con.commit()
+    rows = con.execute(
+        "SELECT id, user_id, user_name_snapshot FROM transaction_logs ORDER BY id"
+    ).fetchall()
+    con.close()
+    assert rows == [
+        (1, None, "Grace Hopper"),
+        (2, None, "Grace Hopper"),
+        (3, None, "Ghost User"),
+    ]
+
+
+def test_transaction_logs_rebuild_second_run_skips(
+    tmp_path, monkeypatch, capsys
+):
+    """Second migrate() run skips transaction_logs rebuild, column, and index."""
+    from scripts import migrate_db
+
+    db = tmp_path / "txn_old.db"
+    _transaction_logs_legacy_db(db)
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+
+    migrate_db.migrate()
+    capsys.readouterr()
+
+    migrate_db.migrate()
+    out = capsys.readouterr().out
+    assert "SKIP  transaction_logs.user_id (already nullable)" in out
+    assert "SKIP  transaction_logs.user_name_snapshot (already exists)" in out
+    assert "SKIP  ix_transaction_logs_timestamp (already exists)" in out
+    assert len(_txn_rows(db)) == 2
+
+
+def test_failed_transaction_logs_rebuild_keeps_legacy_table(
+    tmp_path, monkeypatch
+):
+    """Mid-rebuild failure rolls back transaction_logs and restores foreign_keys."""
+    from scripts import migrate_db
+
+    db = tmp_path / "txn_old.db"
+    _transaction_logs_legacy_db(db)
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+
+    real_connect = sqlite3.connect
+    fk_states_in_finally = []
+
+    class FailingCursor:
+        """Cursor wrapper that fails on ix_transaction_logs_timestamp creation."""
+
+        def __init__(self, cur):
+            self._cur = cur
+
+        def execute(self, sql, *a, **k):
+            normalized = " ".join(sql.split())
+            if normalized == (
+                "CREATE INDEX ix_transaction_logs_timestamp "
+                "ON transaction_logs (timestamp)"
+            ):
+                raise sqlite3.OperationalError("injected txn index failure")
+            res = self._cur.execute(sql, *a, **k)
+            if normalized == "PRAGMA foreign_keys = ON":
+                fk_val = self._cur.execute("PRAGMA foreign_keys").fetchone()[0]
+                fk_states_in_finally.append(fk_val)
+            return res
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+    class FlakyConnection(sqlite3.Connection):
+        def cursor(self, *a, **k):
+            return FailingCursor(super().cursor(*a, **k))
+
+    def flaky_connect(*a, **k):
+        k["factory"] = FlakyConnection
+        return real_connect(*a, **k)
+
+    monkeypatch.setattr(migrate_db.sqlite3, "connect", flaky_connect)
+
+    with pytest.raises(
+        sqlite3.OperationalError, match="injected txn index failure"
+    ):
+        migrate_db.migrate()
+
+    # PRAGMA foreign_keys = ON ran in the finally block and restored FK state to 1.
+    assert fk_states_in_finally == [1]
+
+    # Legacy NOT NULL table and its rows survived intact.
+    assert _txn_notnull(db, "user_id") is True
+    assert _txn_notnull(db, "user_name_snapshot") is None
+    assert "transaction_logs_new" not in _table_names(db)
+    con = sqlite3.connect(db)
+    rows = con.execute(
+        "SELECT id, user_id, device_id, transaction_type, timestamp, "
+        "notes, performed_by_id FROM transaction_logs ORDER BY id"
+    ).fetchall()
+    assert rows == [
+        (1, 2, 1, "borrow", "2024-02-01 12:00:00", "Borrowed for lab", None),
+        (2, 2, 1, "return", "2024-02-02 15:30:00", "Admin return", 1),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        con.execute(
+            "INSERT INTO transaction_logs (user_id, device_id, transaction_type, "
+            "timestamp) VALUES (NULL, 1, 'borrow', '2024-02-04 10:00:00')"
+        )
+    con.rollback()
+    con.close()
+
+
+def test_nullable_transaction_logs_adds_missing_snapshot_and_index(
+    tmp_path, monkeypatch, capsys
+):
+    """Already-nullable user_id skips rebuild but adds snapshot and index."""
+    from scripts import migrate_db
+
+    db = tmp_path / "txn_nullable.db"
+    con = sqlite3.connect(db)
+    _devices_table(con)
+    con.execute(
+        "INSERT INTO devices (pm_number, name, device_type, locker_slot) "
+        "VALUES ('PM-20', 'Multimeter', 'Instrument', 2)"
+    )
+    con.execute("""
+        CREATE TABLE users (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            display_name VARCHAR(100) NOT NULL,
+            role VARCHAR(5) NOT NULL,
+            is_active BOOLEAN NOT NULL,
+            uid_hmac VARCHAR(64),
+            encrypted_card_uid TEXT,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    """)
+    con.execute(
+        "INSERT INTO users (display_name, role, is_active, created_at, "
+        "updated_at) VALUES ('Alan Turing', 'user', 1, "
+        "'2024-01-01 10:00:00', '2024-01-01 10:00:00')"
+    )
+    con.execute("""
+        CREATE TABLE transaction_logs (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            device_id INTEGER NOT NULL REFERENCES devices(id),
+            transaction_type VARCHAR(6) NOT NULL,
+            timestamp DATETIME NOT NULL,
+            notes TEXT,
+            performed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+        )
+    """)
+    con.execute(
+        "INSERT INTO transaction_logs (user_id, device_id, transaction_type, "
+        "timestamp) VALUES (1, 1, 'borrow', '2024-03-01 10:00:00')"
+    )
+    con.commit()
+    con.close()
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+
+    migrate_db.migrate()
+    out = capsys.readouterr().out
+    assert "SKIP  transaction_logs.user_id (already nullable)" in out
+    assert "ADD   transaction_logs.user_name_snapshot VARCHAR(100)" in out
+    assert "CREATE INDEX ix_transaction_logs_timestamp" in out
+    assert _txn_rows(db) == [
+        (1, 1, 1, "borrow", "2024-03-01 10:00:00", None, None, "Alan Turing"),
+    ]
+
+
+def test_excel_export_uses_user_name_snapshot_when_user_deleted(tmp_path):
+    """Excel export falls back to user_name_snapshot when user_id is NULL."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from smart_locker.database.models import (
+        Base,
+        Device,
+        TransactionLog,
+        TransactionType,
+        User,
+        UserRole,
+    )
+    from smart_locker.sync.excel_sync import _build_workbook
+
+    db_file = tmp_path / "excel_snapshot.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        admin = User(display_name="Admin User", role=UserRole.ADMIN, is_active=True)
+        dev = Device(
+            pm_number="PM-99",
+            name="Signal Generator",
+            device_type="Instrument",
+            locker_slot=4,
+        )
+        session.add_all([admin, dev])
+        session.flush()
+        session.add(
+            TransactionLog(
+                user_id=None,
+                user_name_snapshot="Deleted Colleague",
+                device_id=dev.id,
+                transaction_type=TransactionType.BORROW,
+                timestamp=datetime(2025, 1, 15, 10, 0, 0, tzinfo=timezone.utc),
+                notes="Historical borrow",
+                performed_by_id=admin.id,
+            )
+        )
+        session.commit()
+
+    wb = _build_workbook(engine)
+    ws_txn = wb["Transactions"]
+    rows = list(ws_txn.iter_rows(values_only=True))
+    engine.dispose()
+
+    assert rows[0] == ("Date", "User", "Device", "Type", "Performed By", "Notes")
+    assert rows[1] == (
+        "2025-01-15 10:00:00",
+        "Deleted Colleague",
+        "Signal Generator",
+        "borrow",
+        "Admin User",
+        "Historical borrow",
+    )
+
+
 

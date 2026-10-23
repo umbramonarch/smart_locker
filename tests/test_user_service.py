@@ -15,6 +15,7 @@ from smart_locker.database.models import DeviceStatus, UserRole
 from smart_locker.database.repositories import (
     DeviceRepository,
     RegistrantRepository,
+    TransactionRepository,
     UserRepository,
 )
 from smart_locker.security.encryption import decrypt
@@ -25,6 +26,7 @@ from smart_locker.services.user_service import (
     ActiveLoanExists,
     DuplicateDisplayName,
     InvalidDisplayName,
+    InvalidReassignTarget,
     LastActiveAdmin,
     UserNotFound,
     UserService,
@@ -359,3 +361,273 @@ class TestCardlessUsers:
             UserService.deactivate_user(db_session, cardless.id)
 
         assert cardless.is_active is True
+
+
+class TestReactivateUser:
+    """Reactivation of soft-removed users (Plan 07)."""
+
+    def test_reactivates_inactive_user(self, db_session):
+        user = _user(db_session, "Removed User", active=False)
+        assert UserService.reactivate_user(db_session, user.id) is True
+        assert UserRepository.find_by_id(db_session, user.id).is_active is True
+
+    def test_already_active_is_noop(self, db_session):
+        user = _user(db_session, "Active User", active=True)
+        assert UserService.reactivate_user(db_session, user.id) is False
+        assert user.is_active is True
+
+    def test_unknown_user_raises(self, db_session):
+        with pytest.raises(UserNotFound):
+            UserService.reactivate_user(db_session, 9999)
+
+    def test_duplicate_active_display_name_refused(self, db_session):
+        inactive = _user(db_session, "Sam", active=False)
+        _cardless(db_session, "sam", active=True)
+        with pytest.raises(DuplicateDisplayName, match="already used by another active user"):
+            UserService.reactivate_user(db_session, inactive.id)
+        assert inactive.is_active is False
+
+    def test_duplicate_inactive_display_name_allowed(self, db_session):
+        inactive1 = _user(db_session, "Sam", active=False)
+        _cardless(db_session, "sam", active=False)
+        assert UserService.reactivate_user(db_session, inactive1.id) is True
+        assert inactive1.is_active is True
+
+
+class TestDeleteUserPermanently:
+    """Permanent user deletion, loan return/reassignment, and history snapshots (Plan 07)."""
+
+    def test_delete_standalone_user_returns_borrowed_device_and_snapshots_transactions(
+        self, db_session, scheduled
+    ):
+        admin = _user(db_session, "Admin", role="admin")
+        victim = _user(db_session, "Ghost Person")
+        device = _borrow(db_session, victim, pm="PM-701")
+        tx_borrow = TransactionRepository.log_borrow(
+            db_session, victim.id, device.id, performed_by_id=admin.id
+        )
+        # Also log a transaction performed by victim to verify performed_by_id is detached
+        other_dev = _borrow(db_session, admin, pm="PM-702")
+        tx_perf = TransactionRepository.log_borrow(
+            db_session, admin.id, other_dev.id, performed_by_id=victim.id
+        )
+        db_session.commit()
+
+        outcome = UserService.delete_user_permanently(db_session, victim.id)
+
+        assert outcome["id"] == victim.id
+        assert outcome["display_name"] == "Ghost Person"
+        assert outcome["deleted"] is True
+        assert outcome["reassigned_to_user_id"] is None
+        assert outcome["affected_devices"] == [
+            {
+                "device_id": device.id,
+                "pm_number": "PM-701",
+                "status": DeviceStatus.AVAILABLE.value,
+                "owner": "",
+            }
+        ]
+        assert scheduled == [True]
+
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, victim.id) is None
+
+        refreshed_dev = DeviceRepository.find_by_id(db_session, device.id)
+        assert refreshed_dev.status == DeviceStatus.AVAILABLE
+        assert refreshed_dev.current_borrower_id is None
+
+        history = TransactionRepository.get_device_history(db_session, device.id)
+        assert len(history) == 2
+        for tx in history:
+            assert tx.user_id is None
+            assert tx.user_name_snapshot == "Ghost Person"
+        return_tx = next(t for t in history if t.id != tx_borrow.id)
+        assert return_tx.notes == "returned to locker (user deleted)"
+
+        perf_history = TransactionRepository.get_device_history(db_session, other_dev.id)
+        assert perf_history[0].id == tx_perf.id
+        assert perf_history[0].performed_by_id is None
+
+    def test_delete_auto_merges_into_duplicate_display_name_prefers_active_carded(
+        self, db_session, scheduled
+    ):
+        dup_placeholder = _cardless(db_session, "Alex Mercer", active=True)
+        real_user = _user(db_session, "alex mercer", active=True)
+        device = _borrow(db_session, dup_placeholder, pm="PM-703")
+        tx = TransactionRepository.log_borrow(
+            db_session, dup_placeholder.id, device.id
+        )
+        db_session.commit()
+
+        outcome = UserService.delete_user_permanently(
+            db_session, dup_placeholder.id
+        )
+
+        assert outcome["deleted"] is True
+        assert outcome["reassigned_to_user_id"] == real_user.id
+        assert outcome["affected_devices"] == [
+            {
+                "device_id": device.id,
+                "pm_number": "PM-703",
+                "status": DeviceStatus.BORROWED.value,
+                "owner": real_user.display_name,
+            }
+        ]
+        assert scheduled == [True]
+
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, dup_placeholder.id) is None
+        refreshed_dev = DeviceRepository.find_by_id(db_session, device.id)
+        assert refreshed_dev.status == DeviceStatus.BORROWED
+        assert refreshed_dev.current_borrower_id == real_user.id
+
+        history = TransactionRepository.get_device_history(db_session, device.id)
+        assert len(history) == 1
+        assert history[0].id == tx.id
+        assert history[0].user_id == real_user.id
+        assert history[0].user_name_snapshot == real_user.display_name
+
+    def test_delete_explicit_reassign_to_user_id(self, db_session, scheduled):
+        old_user = _user(db_session, "Old Typo")
+        target = _user(db_session, "Real Person")
+        device = _borrow(db_session, old_user, pm="PM-704")
+        TransactionRepository.log_borrow(db_session, old_user.id, device.id)
+        db_session.commit()
+
+        outcome = UserService.delete_user_permanently(
+            db_session, old_user.id, reassign_to_user_id=target.id
+        )
+
+        assert outcome["reassigned_to_user_id"] == target.id
+        assert scheduled == [True]
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, old_user.id) is None
+        refreshed_dev = DeviceRepository.find_by_id(db_session, device.id)
+        assert refreshed_dev.current_borrower_id == target.id
+        history = TransactionRepository.get_device_history(db_session, device.id)
+        assert history[0].user_id == target.id
+        assert history[0].user_name_snapshot == "Real Person"
+
+    def test_delete_reassign_to_self_raises_invalid_target(self, db_session):
+        user = _user(db_session, "Self User")
+        with pytest.raises(InvalidReassignTarget, match="themselves"):
+            UserService.delete_user_permanently(
+                db_session, user.id, reassign_to_user_id=user.id
+            )
+
+    def test_delete_reassign_to_unknown_target_raises_not_found(self, db_session):
+        user = _user(db_session, "Some User")
+        with pytest.raises(UserNotFound, match="Reassignment target"):
+            UserService.delete_user_permanently(
+                db_session, user.id, reassign_to_user_id=9999
+            )
+
+    def test_delete_reassign_to_inactive_target_raises_invalid_target(
+        self, db_session
+    ):
+        user = _user(db_session, "Active Holder")
+        inactive_target = _user(db_session, "Sleepy Target", active=False)
+        device = _borrow(db_session, user, pm="PM-706")
+        TransactionRepository.log_borrow(db_session, user.id, device.id)
+        db_session.commit()
+
+        with pytest.raises(InvalidReassignTarget, match="inactive user"):
+            UserService.delete_user_permanently(
+                db_session, user.id, reassign_to_user_id=inactive_target.id
+            )
+
+        # Nothing was mutated by the refused attempt.
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, user.id) is not None
+        refreshed_dev = DeviceRepository.find_by_id(db_session, device.id)
+        assert refreshed_dev.current_borrower_id == user.id
+
+    def test_delete_auto_merge_skips_inactive_duplicate_and_returns_device(
+        self, db_session, scheduled
+    ):
+        inactive_dup = _user(db_session, "Twin Name", active=False)
+        victim = _user(db_session, "twin name", active=True)
+        device = _borrow(db_session, victim, pm="PM-707")
+        tx_borrow = TransactionRepository.log_borrow(
+            db_session, victim.id, device.id
+        )
+        db_session.commit()
+
+        outcome = UserService.delete_user_permanently(db_session, victim.id)
+
+        assert outcome["deleted"] is True
+        assert outcome["reassigned_to_user_id"] is None
+        assert outcome["affected_devices"] == [
+            {
+                "device_id": device.id,
+                "pm_number": "PM-707",
+                "status": DeviceStatus.AVAILABLE.value,
+                "owner": "",
+            }
+        ]
+        assert scheduled == [True]
+
+        db_session.expire_all()
+        assert UserRepository.find_by_id(db_session, victim.id) is None
+
+        # The borrowed device went back to the locker, not to the inactive row.
+        refreshed_dev = DeviceRepository.find_by_id(db_session, device.id)
+        assert refreshed_dev.status == DeviceStatus.AVAILABLE
+        assert refreshed_dev.current_borrower_id is None
+        assert DeviceRepository.count_borrowed_by_user(
+            db_session, inactive_dup.id
+        ) == 0
+
+        # Transaction history is snapshotted under the deleted name.
+        history = TransactionRepository.get_device_history(db_session, device.id)
+        assert len(history) == 2
+        for tx in history:
+            assert tx.user_id is None
+            assert tx.user_name_snapshot == "twin name"
+        return_tx = next(t for t in history if t.id != tx_borrow.id)
+        assert return_tx.notes == "returned to locker (user deleted)"
+
+    def test_delete_unknown_user_raises_not_found(self, db_session):
+        with pytest.raises(UserNotFound, match="User not found"):
+            UserService.delete_user_permanently(db_session, 9999)
+
+    def test_delete_last_active_admin_refused(self, db_session):
+        admin = _user(db_session, "Only Admin", role="admin")
+        with pytest.raises(LastActiveAdmin, match="Cannot delete the last active admin"):
+            UserService.delete_user_permanently(db_session, admin.id)
+        assert UserRepository.find_by_id(db_session, admin.id) is not None
+
+    def test_delete_admin_allowed_when_another_active_admin_exists_or_inactive(
+        self, db_session
+    ):
+        a1 = _user(db_session, "Admin 1", role="admin")
+        a2 = _user(db_session, "Admin 2", role="admin")
+        inactive_admin = _user(db_session, "Retired Admin", role="admin", active=False)
+        db_session.commit()
+
+        UserService.delete_user_permanently(db_session, inactive_admin.id)
+        assert UserRepository.find_by_id(db_session, inactive_admin.id) is None
+
+        UserService.delete_user_permanently(db_session, a1.id)
+        assert UserRepository.find_by_id(db_session, a1.id) is None
+        assert UserRepository.find_by_id(db_session, a2.id) is not None
+
+    def test_delete_frees_name_and_card_uid_for_rename_and_enroll(
+        self, db_session, enc_key, hmac_key, scheduled
+    ):
+        svc = UserService(enc_key, hmac_key)
+        enrolled = svc.enroll_user(db_session, "Reclaimed Name", CARD_UID)
+        other = _user(db_session, "Other Person")
+        db_session.commit()
+
+        UserService.delete_user_permanently(db_session, enrolled.id)
+
+        # Another user can now be renamed to the deleted user's name
+        assert (
+            UserService.rename_user(db_session, other.id, "Reclaimed Name")
+            == "Reclaimed Name"
+        )
+        # And the deleted card UID can be enrolled again
+        re_enrolled = svc.enroll_user(db_session, "Brand New", CARD_UID)
+        assert re_enrolled.id is not None
+

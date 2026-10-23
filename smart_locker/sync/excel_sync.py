@@ -16,7 +16,7 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.worksheet import Worksheet
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from smart_locker.database.models import Device, TransactionLog, User
 
@@ -38,11 +38,19 @@ def _build_workbook(engine: Engine) -> Workbook:
     """
     with Session(engine) as session:
         devices = session.execute(
-            select(Device).order_by(Device.locker_slot, Device.name)
+            select(Device)
+            .options(selectinload(Device.current_borrower))
+            .order_by(Device.locker_slot, Device.name)
         ).scalars().all()
 
         transactions = session.execute(
-            select(TransactionLog).order_by(TransactionLog.timestamp.desc())
+            select(TransactionLog)
+            .options(
+                selectinload(TransactionLog.user),
+                selectinload(TransactionLog.device),
+                selectinload(TransactionLog.performed_by),
+            )
+            .order_by(TransactionLog.timestamp.desc())
         ).scalars().all()
 
         users = session.execute(
@@ -102,7 +110,7 @@ def _build_workbook(engine: Engine) -> Workbook:
             cell.fill = header_fill
 
         for t in transactions:
-            user_name = t.user.display_name if t.user else ""
+            user_name = t.user.display_name if t.user else (t.user_name_snapshot or "")
             device_name = t.device.name if t.device else ""
             admin_name = t.performed_by.display_name if t.performed_by else ""
             ws2.append([

@@ -1524,6 +1524,198 @@
         }
       }
     },
+    "/api/dashboard/users/{user_id}/reactivate": {
+      "post": {
+        "summary": "Dashboard Reactivate User",
+        "description": "Reactivate one soft-removed user (public dashboard).\n\nSets ``is_active=True`` unless another active user already holds the same\ndisplay name. Already-active is an idempotent 200.\n\nArgs:\n    user_id: Primary key of the user.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``reactivated``, ``is_active``.\n\nRaises:\n    HTTPException: 404 unknown id; 409 duplicate active display name.",
+        "operationId": "dashboard_reactivate_user_api_dashboard_users__user_id__reactivate_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Reactivate User Api Dashboard Users  User Id  Reactivate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/{user_id}/delete": {
+      "post": {
+        "summary": "Dashboard Delete User",
+        "description": "Permanently delete one user row (public dashboard).\n\nMerges loans and transaction history into an explicit or duplicate-name\nsurviving user when present, or returns borrowed devices to the locker\nand snapshots the user's display name on transaction logs before deleting\nthe ``users`` row.\n\nArgs:\n    user_id: Primary key of the user to delete.\n    body: Optional JSON body carrying ``reassign_to_user_id``.\n    reassign_to_user_id: Optional query parameter fallback for target ID.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``deleted``, ``reassigned_to_user_id``.\n\nRaises:\n    HTTPException: 400 invalid reassignment target; 404 unknown user or\n        target; 409 last active admin.",
+        "operationId": "dashboard_delete_user_api_dashboard_users__user_id__delete_post",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "reassign_to_user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reassign To User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/UserDeleteBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Delete User Api Dashboard Users  User Id  Delete Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/users/{user_id}": {
+      "delete": {
+        "summary": "Dashboard Delete User",
+        "description": "Permanently delete one user row (public dashboard).\n\nMerges loans and transaction history into an explicit or duplicate-name\nsurviving user when present, or returns borrowed devices to the locker\nand snapshots the user's display name on transaction logs before deleting\nthe ``users`` row.\n\nArgs:\n    user_id: Primary key of the user to delete.\n    body: Optional JSON body carrying ``reassign_to_user_id``.\n    reassign_to_user_id: Optional query parameter fallback for target ID.\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``id``, ``deleted``, ``reassigned_to_user_id``.\n\nRaises:\n    HTTPException: 400 invalid reassignment target; 404 unknown user or\n        target; 409 last active admin.",
+        "operationId": "dashboard_delete_user_api_dashboard_users__user_id__delete",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "reassign_to_user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Reassign To User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/UserDeleteBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Delete User Api Dashboard Users  User Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/dashboard/users/register": {
       "post": {
         "summary": "Dashboard Arm User Registration",
@@ -1825,6 +2017,25 @@
         "type": "object",
         "title": "TapRequest",
         "description": "Request body for POST /api/dev/tap."
+      },
+      "UserDeleteBody": {
+        "properties": {
+          "reassign_to_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reassign To User Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UserDeleteBody",
+        "description": "Optional body for permanent user deletion."
       },
       "UserRegisterBody": {
         "properties": {

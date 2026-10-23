@@ -4,9 +4,12 @@ Description: Database migration script. Adds columns and tables introduced after
              the initial schema. Handles column additions (locker_slot,
              description, image_path, pm_number, manufacturer, model, barcode,
              calibration_due, tag_hmac), table creation (registrants for
-             self-service registration name list), and the users table rebuild
+             self-service registration name list), the users table rebuild
              that makes uid_hmac / encrypted_card_uid nullable to support
-             cardless ("pending card") users. Safe to run multiple times
+             cardless ("pending card") users, and the transaction_logs
+             migration (user_id nullable with ON DELETE SET NULL,
+             user_name_snapshot backfilled from users.display_name, and
+             ix_transaction_logs_timestamp index). Safe to run multiple times
              — skips columns, indexes, tables, and already-nullable columns.
 Project: smart_locker/scripts
 Notes: Usage: python -m scripts.migrate_db
@@ -112,13 +115,194 @@ def _index_is_unique(cursor: sqlite3.Cursor, table: str, index_name: str) -> boo
     return any(row[1] == index_name and row[2] for row in cursor.fetchall())
 
 
+def _migrate_users(con: sqlite3.Connection, cur: sqlite3.Cursor) -> None:
+    """Rebuild ``users`` so card columns are nullable and indexed.
+
+    Legacy schemas enforce NOT NULL on ``uid_hmac`` / ``encrypted_card_uid``,
+    blocking cardless ("pending card") users. Rebuilds the table inside one
+    explicit transaction with foreign keys temporarily disabled.
+
+    Args:
+        con: Active SQLite connection.
+        cur: Active SQLite cursor.
+    """
+    if not _table_exists(cur, "users"):
+        return
+
+    if _column_is_not_null(cur, "users", "uid_hmac") or _column_is_not_null(
+        cur, "users", "encrypted_card_uid"
+    ):
+        cur.execute("PRAGMA foreign_keys = OFF")
+        try:
+            cur.execute("BEGIN IMMEDIATE")
+            cur.execute("""
+                CREATE TABLE users_new (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    display_name VARCHAR(100) NOT NULL,
+                    role VARCHAR(5) NOT NULL,
+                    is_active BOOLEAN NOT NULL,
+                    uid_hmac VARCHAR(64) UNIQUE,
+                    encrypted_card_uid TEXT,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+            """)
+            cur.execute("""
+                INSERT INTO users_new (
+                    id, display_name, role, is_active,
+                    uid_hmac, encrypted_card_uid, created_at, updated_at
+                )
+                SELECT
+                    id, display_name, role, is_active,
+                    uid_hmac, encrypted_card_uid, created_at, updated_at
+                FROM users
+            """)
+            cur.execute("DROP TABLE users")
+            cur.execute("ALTER TABLE users_new RENAME TO users")
+            cur.execute(
+                "CREATE UNIQUE INDEX ix_users_uid_hmac ON users (uid_hmac)"
+            )
+            con.commit()
+            print("  REBUILD users (uid_hmac, encrypted_card_uid -> nullable)")
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            cur.execute("PRAGMA foreign_keys = ON")
+    else:
+        print("  SKIP  users cardless columns (already nullable)")
+        if not _index_exists(cur, "ix_users_uid_hmac"):
+            cur.execute(
+                "CREATE UNIQUE INDEX ix_users_uid_hmac ON users (uid_hmac)"
+            )
+            print("  CREATE UNIQUE INDEX ix_users_uid_hmac")
+
+
+def _snapshot_select_expr(cur: sqlite3.Cursor) -> str:
+    """Return the SQL expression used to populate ``user_name_snapshot``."""
+    has_snapshot_col = _column_exists(
+        cur, "transaction_logs", "user_name_snapshot"
+    )
+    has_users_table = _table_exists(cur, "users")
+    if has_users_table and has_snapshot_col:
+        return (
+            "COALESCE(tl.user_name_snapshot, "
+            "(SELECT u.display_name FROM users u WHERE u.id = tl.user_id))"
+        )
+    if has_users_table:
+        return "(SELECT u.display_name FROM users u WHERE u.id = tl.user_id)"
+    if has_snapshot_col:
+        return "tl.user_name_snapshot"
+    return "NULL"
+
+
+def _migrate_transaction_logs(
+    con: sqlite3.Connection, cur: sqlite3.Cursor
+) -> None:
+    """Migrate ``transaction_logs`` for permanent user deletion support.
+
+    Rebuilds ``transaction_logs`` when ``user_id`` is NOT NULL so ``user_id``
+    and ``performed_by_id`` use ``ON DELETE SET NULL``, backfills
+    ``user_name_snapshot`` from ``users.display_name``, and ensures
+    ``ix_transaction_logs_timestamp`` exists.
+
+    Args:
+        con: Active SQLite connection.
+        cur: Active SQLite cursor.
+    """
+    if not _table_exists(cur, "transaction_logs"):
+        return
+
+    if _column_is_not_null(cur, "transaction_logs", "user_id"):
+        snapshot_expr = _snapshot_select_expr(cur)
+        cur.execute("PRAGMA foreign_keys = OFF")
+        try:
+            cur.execute("BEGIN IMMEDIATE")
+            cur.execute("""
+                CREATE TABLE transaction_logs_new (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    device_id INTEGER NOT NULL REFERENCES devices(id),
+                    transaction_type VARCHAR(6) NOT NULL,
+                    timestamp DATETIME NOT NULL,
+                    notes TEXT,
+                    performed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    user_name_snapshot VARCHAR(100)
+                )
+            """)
+            cur.execute(
+                f"""
+                INSERT INTO transaction_logs_new (
+                    id, user_id, device_id, transaction_type,
+                    timestamp, notes, performed_by_id, user_name_snapshot
+                )
+                SELECT
+                    tl.id, tl.user_id, tl.device_id, tl.transaction_type,
+                    tl.timestamp, tl.notes, tl.performed_by_id,
+                    {snapshot_expr}
+                FROM transaction_logs tl
+                """  # noqa: S608
+            )
+            cur.execute("DROP TABLE transaction_logs")
+            cur.execute(
+                "ALTER TABLE transaction_logs_new RENAME TO transaction_logs"
+            )
+            cur.execute(
+                "CREATE INDEX ix_transaction_logs_timestamp "
+                "ON transaction_logs (timestamp)"
+            )
+            con.commit()
+            print(
+                "  REBUILD transaction_logs "
+                "(user_id -> nullable, +user_name_snapshot)"
+            )
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            cur.execute("PRAGMA foreign_keys = ON")
+        return
+
+    print("  SKIP  transaction_logs.user_id (already nullable)")
+    if not _column_exists(cur, "transaction_logs", "user_name_snapshot"):
+        cur.execute(
+            "ALTER TABLE transaction_logs "
+            "ADD COLUMN user_name_snapshot VARCHAR(100)"
+        )
+        if _table_exists(cur, "users"):
+            cur.execute("""
+                UPDATE transaction_logs
+                SET user_name_snapshot = (
+                    SELECT u.display_name
+                    FROM users u
+                    WHERE u.id = transaction_logs.user_id
+                )
+                WHERE user_name_snapshot IS NULL AND user_id IS NOT NULL
+            """)
+        print("  ADD   transaction_logs.user_name_snapshot VARCHAR(100)")
+    else:
+        print("  SKIP  transaction_logs.user_name_snapshot (already exists)")
+
+    if not _index_exists(cur, "ix_transaction_logs_timestamp"):
+        cur.execute(
+            "CREATE INDEX ix_transaction_logs_timestamp "
+            "ON transaction_logs (timestamp)"
+        )
+        print("  CREATE INDEX ix_transaction_logs_timestamp")
+    else:
+        print("  SKIP  ix_transaction_logs_timestamp (already exists)")
+
+
 def migrate() -> None:
     """Apply pending schema migrations to the Smart Locker database.
 
     Iterates over a list of (table, column, type) tuples and adds each
     column via ALTER TABLE if it does not already exist, creates missing
-    tables and indexes, and rebuilds the ``users`` table when its card
-    columns still carry a NOT NULL constraint (cardless-user support).
+    tables and indexes, rebuilds the ``users`` table when its card
+    columns still carry a NOT NULL constraint (cardless-user support),
+    and migrates ``transaction_logs`` so ``user_id`` is nullable,
+    ``user_name_snapshot`` is present and backfilled from
+    ``users.display_name``, and ``ix_transaction_logs_timestamp`` exists.
     Safe to run multiple times — existing/already-migrated objects are
     skipped.
 
@@ -210,61 +394,10 @@ def migrate() -> None:
         print("  CREATE registrants table")
 
     # --- Table rebuild: users (cardless "pending card" support) ---
-    # Legacy schemas enforce NOT NULL on uid_hmac / encrypted_card_uid, which
-    # blocks cardless users (an admin assigns a device to a colleague before
-    # the colleague has tapped their NFC card). SQLite cannot drop a NOT NULL
-    # constraint in place, so the table is rebuilt inside one explicit
-    # transaction — a failure mid-rebuild must roll back so the old table is
-    # never lost. Foreign keys are disabled for the rebuild so DROP TABLE does
-    # not check rows in devices / transaction_logs that reference users.
-    if _table_exists(cur, "users"):
-        if _column_is_not_null(cur, "users", "uid_hmac") or _column_is_not_null(
-            cur, "users", "encrypted_card_uid"
-        ):
-            cur.execute("PRAGMA foreign_keys = OFF")
-            try:
-                cur.execute("BEGIN IMMEDIATE")
-                cur.execute("""
-                    CREATE TABLE users_new (
-                        id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                        display_name VARCHAR(100) NOT NULL,
-                        role VARCHAR(5) NOT NULL,
-                        is_active BOOLEAN NOT NULL,
-                        uid_hmac VARCHAR(64) UNIQUE,
-                        encrypted_card_uid TEXT,
-                        created_at DATETIME NOT NULL,
-                        updated_at DATETIME NOT NULL
-                    )
-                """)
-                cur.execute("""
-                    INSERT INTO users_new (
-                        id, display_name, role, is_active,
-                        uid_hmac, encrypted_card_uid, created_at, updated_at
-                    )
-                    SELECT
-                        id, display_name, role, is_active,
-                        uid_hmac, encrypted_card_uid, created_at, updated_at
-                    FROM users
-                """)
-                cur.execute("DROP TABLE users")
-                cur.execute("ALTER TABLE users_new RENAME TO users")
-                cur.execute(
-                    "CREATE UNIQUE INDEX ix_users_uid_hmac ON users (uid_hmac)"
-                )
-                con.commit()
-                print("  REBUILD users (uid_hmac, encrypted_card_uid -> nullable)")
-            except Exception:
-                con.rollback()
-                raise
-            finally:
-                cur.execute("PRAGMA foreign_keys = ON")
-        else:
-            print("  SKIP  users cardless columns (already nullable)")
-            if not _index_exists(cur, "ix_users_uid_hmac"):
-                cur.execute(
-                    "CREATE UNIQUE INDEX ix_users_uid_hmac ON users (uid_hmac)"
-                )
-                print("  CREATE UNIQUE INDEX ix_users_uid_hmac")
+    _migrate_users(con, cur)
+
+    # --- Table rebuild / migration: transaction_logs (permanent user deletion) ---
+    _migrate_transaction_logs(con, cur)
 
     con.commit()
     con.close()
