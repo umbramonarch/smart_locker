@@ -283,7 +283,7 @@
     "/api/devices/{device_id}/return": {
       "post": {
         "summary": "Return Device",
-        "description": "Return a device by ID.\n\nDelegates to ``LockerService.return_device`` which checks borrower\nownership (admins may return on behalf of other users).\n\nArgs:\n    device_id: Primary key of the device to return.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": bool, \"message\": str}``.",
+        "description": "Return a device by ID.\n\nDelegates to ``LockerService.return_device`` which checks borrower\nownership (admins may return on behalf of other users).\n\nArgs:\n    device_id: Primary key of the device to return.\n    db: Database session (injected by ``get_db``).\n    user_session: The active session (injected by ``require_session``).\n\nReturns:\n    dict: ``{\"success\": True, \"message\": str, \"device_id\": int,\n    \"device_name\": str, \"pm_number\": str | None, \"locker_slot\": int | None}``\n    on success, or ``{\"success\": False, \"message\": str}`` on refusal.",
         "operationId": "return_device_api_devices__device_id__return_post",
         "parameters": [
           {

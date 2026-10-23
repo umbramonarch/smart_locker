@@ -682,15 +682,17 @@
   </div>
 
   <!-- ================================================================
-       OVERLAY — RETURN SLOT (put the device back)
+       OVERLAY — ACTION SLOT CONFIRMATION (borrow or return)
   ================================================================ -->
   <div id="overlay-slot" class="overlay" style="display:none">
     <div class="slot-return-center">
-      <p class="slot-return-label">Returned</p>
+      <p class="slot-return-label slot-action-badge" id="slot-action-badge">RETURNED</p>
       <h1 class="slot-return-name" id="slot-return-name">—</h1>
+      <div class="slot-device-pm hidden" id="slot-device-pm">—</div>
       <p class="slot-return-put" id="slot-return-put">Put in slot</p>
       <div class="slot-return-number" id="slot-return-num">—</div>
-      <p class="slot-return-hint">Tap to continue</p>
+      <div class="slot-cal-warning hidden" id="slot-cal-warning"></div>
+      <p class="slot-return-hint" id="slot-return-hint">Tap anywhere to continue</p>
     </div>
   </div>
 

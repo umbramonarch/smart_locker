@@ -4,7 +4,8 @@ Description: Unit and contract tests for LockerService per-user borrow limits
              (default 15, dynamically configurable via SMART_LOCKER_MAX_BORROWS),
              calibration warning metadata (Plan 04), tap_router live
              borrowed_count/max_borrows SSE payloads, and the kiosk frontend
-             dynamic maxBorrows and calibration warning contracts.
+             dynamic maxBorrows, calibration warning, and prominent borrow
+             confirmation overlay (Plan 05) contracts.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_locker_service.py -v
 """
@@ -380,3 +381,66 @@ def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> No
 
     assert ".cal-row-overdue" in style_css
     assert ".cal-row-due" in style_css
+
+
+def test_kiosk_frontend_prominent_borrow_confirmation_overlay_contract() -> None:
+    """Kiosk frontend shows the unified full-screen borrow/return slot
+    confirmation overlay (Plan 05): badge, PM, calibration warning, 4 s
+    auto-dismiss, and lite-mode fast exit."""
+    index_html = (REPO_ROOT / "smart_locker" / "frontend" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    style_css = (REPO_ROOT / "smart_locker" / "frontend" / "style.css").read_text(
+        encoding="utf-8"
+    )
+    app_js = (REPO_ROOT / "smart_locker" / "frontend" / "app.js").read_text(
+        encoding="utf-8"
+    )
+
+    # index.html: the overlay skeleton — action badge, PM badge, calibration
+    # warning banner, and the tap-to-continue hint.
+    assert 'id="slot-action-badge"' in index_html
+    assert 'id="slot-device-pm"' in index_html
+    assert 'id="slot-cal-warning"' in index_html
+    assert "Tap anywhere to continue" in index_html
+
+    # style.css: badge variants per action, PM badge, and calibration warning
+    # states including overdue.
+    assert ".slot-action-badge.borrow" in style_css
+    assert ".slot-action-badge.return" in style_css
+    assert ".slot-device-pm" in style_css
+    assert ".slot-cal-warning" in style_css
+    assert ".slot-cal-warning.cal-overdue" in style_css
+
+    # app.js: the borrow overlay exists and confirmAction routes successful
+    # borrows to it inside the success branch (not a toast).
+    assert "function showBorrowOverlay(" in app_js
+    confirm_action_block = app_js.split("async function confirmAction(")[1].split(
+        "function showToast(", 1
+    )[0]
+    success_path = confirm_action_block.split("if (result.success) {")[1].split(
+        "showToast(", 1
+    )[0]
+    assert "showBorrowOverlay(" in success_path
+
+    # app.js: SSE device_action borrows open the same full-screen overlay.
+    device_action_block = app_js.split(
+        "source.addEventListener('device_action'"
+    )[1].split("source.addEventListener(", 1)[0]
+    assert "data.action === 'borrow'" in device_action_block
+    assert "showBorrowOverlay(data)" in device_action_block
+
+    # app.js: slot instructions differ per action and the overlay
+    # auto-dismisses after 4 seconds.
+    slot_overlay_block = app_js.split("function showSlotOverlay(")[1].split(
+        "function showBorrowOverlay(", 1
+    )[0]
+    assert "'Take from slot'" in slot_overlay_block
+    assert "'Put in slot'" in slot_overlay_block
+    assert "setTimeout(dismissSlotOverlay, 4000)" in slot_overlay_block
+
+    # app.js: lite mode shortens the hide animation in dismissSlotOverlay.
+    dismiss_slot_block = app_js.split("function dismissSlotOverlay(")[1].split(
+        "function ", 1
+    )[0]
+    assert "PERF.lite ? 200 : 710" in dismiss_slot_block

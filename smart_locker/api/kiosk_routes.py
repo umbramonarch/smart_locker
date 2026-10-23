@@ -256,7 +256,9 @@ def return_device(
         user_session: The active session (injected by ``require_session``).
 
     Returns:
-        dict: ``{"success": bool, "message": str}``.
+        dict: ``{"success": True, "message": str, "device_id": int,
+        "device_name": str, "pm_number": str | None, "locker_slot": int | None}``
+        on success, or ``{"success": False, "message": str}`` on refusal.
     """
     device = DeviceRepository.find_by_id(db, device_id)
     device_name = device.name if device else f"Device {device_id}"
@@ -264,7 +266,14 @@ def return_device(
     success = LockerService.return_device(db, user_session, device_id)
 
     if success:
-        return {"success": True, "message": f"{device_name} returned."}
+        return {
+            "success": True,
+            "message": f"{device_name} returned.",
+            "device_id": device.id if device else device_id,
+            "device_name": device_name,
+            "pm_number": device.pm_number if device else None,
+            "locker_slot": device.locker_slot if device else None,
+        }
     return {"success": False, "message": f"Could not return {device_name}."}
 
 

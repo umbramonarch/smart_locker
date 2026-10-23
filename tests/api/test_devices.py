@@ -114,6 +114,14 @@ class TestBorrowReturn:
         data = resp.json()
         assert data["success"] is True
         assert "Camera" in data["message"]
+        # Full slot-overlay payload: the kiosk confirmation screen needs these.
+        assert data["device_id"] == test_devices[0].id
+        assert data["device_name"] == "Camera"
+        assert data["pm_number"] == "PM-001"
+        assert data["locker_slot"] == 1
+        # Camera has no calibration date, so both calibration fields are None.
+        assert data["calibration_state"] is None
+        assert data["calibration_warning"] is None
 
     def test_http_borrow_returns_before_excel_io(
         self, client, mock_context, test_user, test_devices, tmp_path, monkeypatch
@@ -189,6 +197,11 @@ class TestBorrowReturn:
         data = resp.json()
         assert data["success"] is True
         assert "Camera" in data["message"]
+        # Return mirrors the borrow overlay payload (minus calibration fields).
+        assert data["device_id"] == test_devices[0].id
+        assert data["device_name"] == "Camera"
+        assert data["pm_number"] == "PM-001"
+        assert data["locker_slot"] == 1
 
     def test_return_no_session(self, client, test_devices):
         """Verify return returns 401 when no session exists."""
