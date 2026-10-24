@@ -638,7 +638,11 @@ with `Hidden=true` + `X-GNOME-Autostart-enabled=false`) and deletes any stale
 `~/.local/share/keyrings/*.keyring`; `start-kiosk.sh` re-applies the same suppression at every
 login and starts Chromium with `--password-store=basic --use-mock-keychain
 --disable-encryption` and `GNOME_KEYRING_CONTROL=""`. `update.sh` does the same best-effort
-after a successful update, so an existing Pi heals on the next reboot without a reinstall.
+after a successful update. Every write under `/home/<user>` runs **as that user**, never as
+root (the home directory is user-owned, so a planted symlink must not redirect a privileged
+write). The first in-place update that ships this still runs the *old* `update.sh` file, so
+that Pi is fixed by `start-kiosk.sh` at its next graphical login — `update.sh` refreshes the
+overrides from the next update onward.
 
 If you used the fast path, both are already installed. Start the backend and reboot to test
 the full cold-boot experience:

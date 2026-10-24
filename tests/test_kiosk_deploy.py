@@ -37,10 +37,90 @@ KEYRING_DESKTOPS = (
     "gnome-keyring-ssh.desktop",
 )
 
+# Shell variables that resolve inside /home/$APP_USER (the account owns them).
+HOME_PATH_MARKERS = (
+    "$AUTOSTART_DIR",
+    "_kr_autostart",
+    "_kr_override",
+    "/.local/share/keyrings/",
+)
+
+# Shell fragments that write, chown, or delete something.
+HOME_MUTATION_TOKENS = (
+    "cat >",
+    "tee ",
+    "chown ",
+    "chmod ",
+    "rm ",
+    "mkdir ",
+    "sed ",
+    "cp ",
+    "mv ",
+    "install ",
+    "touch ",
+    "ln ",
+)
+
 
 def _text(path: Path) -> str:
     """Read a deploy artifact as UTF-8 text."""
     return path.read_text(encoding="utf-8")
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Join backslash-continued physical lines into single logical shell lines.
+
+    Args:
+        text: Full script contents.
+
+    Returns:
+        One string per shell command, with continuations flattened.
+    """
+    lines: list[str] = []
+    pending = ""
+    for raw in text.splitlines():
+        pending = f"{pending} {raw.strip()}" if pending else raw
+        if pending.rstrip().endswith("\\"):
+            pending = pending.rstrip()[:-1]
+            continue
+        lines.append(pending)
+        pending = ""
+    if pending:
+        lines.append(pending)
+    return lines
+
+
+def _root_home_mutations(text: str) -> list[str]:
+    """Return command lines that mutate a path inside $APP_USER's home as root.
+
+    ``/home/$APP_USER/.config/autostart`` is created and owned by the service
+    account, which can plant a symlink there (``gnome-keyring-ssh.desktop ->
+    /etc/passwd``). ``cat >``, ``chown``, ``chmod``, and ``rm`` all follow such a
+    link, and ``fs.protected_symlinks`` does not cover a directory that is
+    neither sticky nor world-writable, so a root mutation inside the home is a
+    one-step route from the service account to uid 0. Every such mutation must be
+    executed as ``$APP_USER`` (``sudo -u "$APP_USER" ...``).
+
+    Args:
+        text: Script contents.
+
+    Returns:
+        The offending logical lines (empty when the script is safe).
+    """
+    offenders: list[str] = []
+    for line in _logical_lines(text):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not any(marker in line for marker in HOME_PATH_MARKERS):
+            continue
+        mutation_at = [line.find(token) for token in HOME_MUTATION_TOKENS if token in line]
+        if not mutation_at:
+            continue
+        sudo_at = line.find('sudo -u "$APP_USER"')
+        if sudo_at == -1 or sudo_at > min(mutation_at):
+            offenders.append(stripped)
+    return offenders
 
 
 def _is_wsl_stub(candidate: str) -> bool:
@@ -203,6 +283,62 @@ class TestInstallerDisablesKeyring:
         text = _text(script)
         assert "/.local/share/keyrings/" in text
         assert "*.keyring" in text
+
+
+class TestHomeWritesRunAsAppUser:
+    """Root must never mutate a path inside ``/home/$APP_USER``.
+
+    ``install.sh`` (root) creates ``~/.config/autostart`` with
+    ``sudo -u "$APP_USER" mkdir -p``, so the service account owns that directory
+    and can replace any file in it with a symlink. ``cat >``, ``chown``,
+    ``chmod``, and ``rm`` follow symlinks (``fs.protected_symlinks`` only covers
+    sticky, world-writable directories), so a root write into the home would let
+    the service account aim a privileged write — e.g. truncate and hand over
+    ``/etc/passwd`` — and escalate to uid 0. Both scripts must therefore run every
+    home-directory write and delete as ``$APP_USER``.
+    """
+
+    @pytest.mark.parametrize(
+        "script", [INSTALL_SCRIPT, UPDATE_SCRIPT], ids=["install.sh", "update.sh"]
+    )
+    def test_no_root_mutations_in_the_home(self, script: Path) -> None:
+        """No home-path write/chown/chmod/rm runs without ``sudo -u`` first."""
+        offenders = _root_home_mutations(_text(script))
+        assert offenders == [], "root mutation inside /home/$APP_USER: " + "; ".join(offenders)
+
+    @pytest.mark.parametrize(
+        "script", [INSTALL_SCRIPT, UPDATE_SCRIPT], ids=["install.sh", "update.sh"]
+    )
+    def test_never_chowns_into_the_home(self, script: Path) -> None:
+        """Ownership comes from writing as the user — no root ``chown`` needed."""
+        for line in _logical_lines(_text(script)):
+            if any(marker in line for marker in HOME_PATH_MARKERS):
+                assert "chown" not in line, line.strip()
+
+    @pytest.mark.parametrize(
+        "script", [INSTALL_SCRIPT, UPDATE_SCRIPT], ids=["install.sh", "update.sh"]
+    )
+    def test_writes_and_cleanup_delegate_to_the_app_user(self, script: Path) -> None:
+        """Overrides are created, re-moded, and keyrings deleted as ``$APP_USER``."""
+        text = _text(script)
+        assert 'sudo -u "$APP_USER" chmod 644' in text
+        assert 'sudo -u "$APP_USER" rm -f' in text
+        assert "/.local/share/keyrings/" in text
+
+    @pytest.mark.parametrize(
+        "script", [INSTALL_SCRIPT, UPDATE_SCRIPT], ids=["install.sh", "update.sh"]
+    )
+    def test_symlinked_destinations_are_skipped(self, script: Path) -> None:
+        """``[ -L ... ]`` guards mean a planted link is never written through."""
+        text = _text(script)
+        assert "[ -L " in text
+        assert 'sudo -u "$APP_USER" -H sh -c ' in text
+
+    def test_install_covers_the_kiosk_entry_too(self) -> None:
+        """The pre-existing kiosk autostart entry is written as the user as well."""
+        text = _text(INSTALL_SCRIPT)
+        assert 'sudo -u "$APP_USER"' in text
+        assert 'sudo -u "$APP_USER" chmod 644 "$AUTOSTART_DIR/$KIOSK_DESKTOP"' in text
 
 
 class TestShellExecution:

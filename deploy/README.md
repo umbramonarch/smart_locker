@@ -43,8 +43,15 @@ Keyring** dialog over the kiosk. Both `install.sh` (fresh install, Step 6b) and 
 `~/.config/autostart/gnome-keyring-{pkcs11,secrets,ssh}.desktop` overrides with
 `Hidden=true` + `X-GNOME-Autostart-enabled=false` and delete stale
 `~/.local/share/keyrings/*.keyring` files; `start-kiosk.sh` repeats both at every login and
-passes `--password-store=basic --use-mock-keychain --disable-encryption` to Chromium, so an
-appliance updated via USB **Software Update** is fixed on the next reboot with no reinstall.
+passes `--password-store=basic --use-mock-keychain --disable-encryption` to Chromium.
+
+Everything under `/home/<user>` is written, re-moded, and deleted **as that user**
+(`sudo -u "$APP_USER" -H …`), never as root, and every destination is skipped when it is a
+symlink: the home directory belongs to the service account, so root must never follow a link
+planted there (that would turn a `cat >` / `chown` / `rm` into an unprivileged-to-root
+escalation). The first in-place update that ships this still runs the **old** `update.sh`
+inode, so that Pi is fixed by `start-kiosk.sh` at its next graphical login; `update.sh`
+refreshes the same overrides as the service account from the next update onward.
 
 `.env` (repo root) points `SMART_LOCKER_SOURCE_EXCEL_PATH` at `/mnt/locker/...`, so the
 device list is **imported from** the share. The SQLite database stays on the Pi's **local**
