@@ -34,9 +34,15 @@ from smart_locker.services.time_sync import (
     DRIFT_THRESHOLD_SECONDS,
     MAX_VALID_EPOCH_MS,
     MIN_VALID_EPOCH_MS,
+    clear_lan_forward_floor,
+    get_lan_forward_anchor_clock,
+    get_lan_forward_floor_epoch,
     get_time_offset_seconds,
+    lan_forward_floor_honest_now,
+    note_lan_forward_jump,
     now_utc,
     reset_time_offset,
+    should_retire_lan_forward_floor,
     sync_time_from_client,
     today_local,
 )
@@ -352,6 +358,91 @@ class TestTimeSyncService:
             assert abs((dt - datetime.now(timezone.utc)).total_seconds()) < 2.0
         finally:
             set_utc_clock(now_utc)
+
+
+class TestLanForwardFloorAnchor:
+    """Unit tests for the forward-jump floor, its anchor, and its retirement rule."""
+
+    def test_reset_clears_floor_and_anchor(self):
+        """reset_time_offset clears the floor, the baseline clock, and the monotonic anchor."""
+        note_lan_forward_jump(1000.0)
+        assert get_lan_forward_floor_epoch() == 1000.0
+        assert get_lan_forward_anchor_clock() is not None
+        assert lan_forward_floor_honest_now() is not None
+
+        reset_time_offset()
+
+        assert get_lan_forward_floor_epoch() is None
+        assert get_lan_forward_anchor_clock() is None
+        assert lan_forward_floor_honest_now() is None
+
+    def test_first_jump_of_a_chain_wins(self, monkeypatch):
+        """A second forward jump cannot raise the floor or move the baseline."""
+        note_lan_forward_jump(1000.0)
+        baseline = get_lan_forward_anchor_clock()
+        note_lan_forward_jump(9_000_000_000.0)
+
+        assert get_lan_forward_floor_epoch() == 1000.0
+        assert get_lan_forward_anchor_clock() == baseline
+
+    def test_honest_now_advances_without_the_wall_clock(self, monkeypatch):
+        """The honest estimate follows the monotonic clock, not the (jumped) wall clock."""
+        now = 1000.0
+        mono = 50.0
+        monkeypatch.setattr("smart_locker.services.time_sync.time.time", lambda: now)
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.time.monotonic", lambda: mono
+        )
+
+        note_lan_forward_jump(900.0)
+        assert lan_forward_floor_honest_now() == pytest.approx(1000.0)
+
+        # Real time moves on; the estimate must advance even if the wall clock is
+        # stuck in a jumped future.
+        now = 9_000_000_000.0
+        mono = 80.0
+        assert lan_forward_floor_honest_now() == pytest.approx(1030.0)
+
+    def test_partial_rewind_is_not_retirable(self, monkeypatch):
+        """A clock still years in the future must not retire the snapshot."""
+        monkeypatch.setattr("smart_locker.services.time_sync.time.time", lambda: 1000.0)
+        monkeypatch.setattr("smart_locker.services.time_sync.time.monotonic", lambda: 0.0)
+        note_lan_forward_jump(1000.0)
+
+        # Post-sync clock 2098 vs an unjumped clock of ~1000.
+        huge = 4_000_000_000.0
+        assert should_retire_lan_forward_floor(huge) is False
+
+    def test_genuine_correction_is_retirable(self, monkeypatch):
+        """A clock back at (or below) the unjumped estimate retires the snapshot."""
+        monkeypatch.setattr("smart_locker.services.time_sync.time.time", lambda: 1000.0)
+        monkeypatch.setattr("smart_locker.services.time_sync.time.monotonic", lambda: 0.0)
+        note_lan_forward_jump(1000.0)
+
+        assert should_retire_lan_forward_floor(1000.0) is True
+        assert should_retire_lan_forward_floor(800.0) is True
+        # Just past the dead band is no longer "back to normal".
+        assert should_retire_lan_forward_floor(
+            1000.0 + 2 * DRIFT_THRESHOLD_SECONDS
+        ) is False
+
+    def test_no_chain_has_nothing_to_retire(self):
+        """Without an outstanding chain the cleanup is a no-op."""
+        assert should_retire_lan_forward_floor(1.0) is False
+        clear_lan_forward_floor()
+        assert get_lan_forward_floor_epoch() is None
+
+    def test_clear_drops_floor_and_anchor_together(self):
+        """Clearing the floor also drops the baseline so a later jump re-anchors."""
+        note_lan_forward_jump(1000.0)
+        clear_lan_forward_floor()
+
+        assert get_lan_forward_floor_epoch() is None
+        assert get_lan_forward_anchor_clock() is None
+        assert lan_forward_floor_honest_now() is None
+
+        note_lan_forward_jump(2000.0)
+        assert get_lan_forward_floor_epoch() == 2000.0
 
 
 class TestDeploySudoersClockSync:

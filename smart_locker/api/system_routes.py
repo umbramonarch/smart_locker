@@ -52,6 +52,7 @@ from smart_locker.services.time_sync import (
     effective_now_epoch,
     get_lan_forward_floor_epoch,
     note_lan_forward_jump,
+    should_retire_lan_forward_floor,
     sync_time_from_client,
 )
 from smart_locker.sync import sync_status
@@ -174,12 +175,18 @@ def _audit_floor_epoch_seconds(db: Session) -> float:
 
     Rows stamped later than the current effective clock are excluded: a
     transaction cannot legitimately be newer than "now", so any such row was
-    written while a previous bad push had moved the clock into the future.
-    Ignoring them is what makes the bound non-ratcheting — the live audit
-    trail keeps those poisoned rows forever, and after the first correction a
-    repeat bad push would otherwise record one of them as its floor and pin
-    the appliance clock with no LAN way back. The same cutoff also covers a
-    partial rewind (2099 -> 2098) that clears the snapshot early.
+    written while a bad push had moved the clock into the future. Ignoring
+    them is what keeps the bound non-ratcheting — the live audit trail keeps
+    those poisoned rows forever, and after the first correction a repeat bad
+    push would otherwise record one of them as its floor and pin the appliance
+    clock with no LAN way back.
+
+    The cutoff only drops rows *newer than the clock*, so it cannot cover a
+    partial rewind (2099 -> 2098) that leaves the appliance years fast: rows
+    stamped at 2098 are older than that clock, so they pass the cutoff. That
+    case is handled by keeping the forward-jump snapshot until a genuine
+    correction lands (``should_retire_lan_forward_floor``), which is why the
+    snapshot outlives a rewind that is still in the future.
 
     Args:
         db: Active database session for the request.
@@ -253,6 +260,11 @@ def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
       the clock was jumped therefore stay protected, while rows stamped
       during the bad window never block the correction itself.
 
+    An accepted rewind does NOT retire the snapshot by itself: 2099 -> 2098 is
+    a legal rewind that leaves the appliance years fast, so the snapshot is
+    kept (see ``_apply_clock_sync``) until a sync lands back at the pre-jump
+    clock.
+
     The floor is also robust to a concurrent truthful rewind clearing the
     snapshot while a forward push is being applied: every read recomputes the
     trustworthy floor from the clock as it stands, so a missing snapshot
@@ -293,7 +305,14 @@ def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
 
 
 def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
-    """Apply one clock sync and retire the forward-jump snapshot on a rewind.
+    """Apply one clock sync and retire the forward-jump snapshot on a real correction.
+
+    Removing the snapshot because *some* rewind happened would be a mistake: a
+    partial rewind (2099 -> 2098) is also a negative drift, yet the appliance
+    is still years fast, so the rows written next are still mis-stamped and
+    would poison the live floor the moment the snapshot is gone. The snapshot
+    is therefore retired only when ``should_retire_lan_forward_floor`` says the
+    clock is no longer ahead of an unjumped clock.
 
     Args:
         epoch_ms: Client-supplied epoch in milliseconds.
@@ -309,10 +328,8 @@ def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result.get("synced") and float(result.get("drift_seconds") or 0.0) < 0.0:
-        # A backward correction closes the bad window. The snapshot only ever
-        # holds rows stamped at or before a truthful clock, so retiring it
-        # cannot re-poison anything.
-        clear_lan_forward_floor()
+        if should_retire_lan_forward_floor(effective_now_epoch()):
+            clear_lan_forward_floor()
     return result
 
 
@@ -341,12 +358,14 @@ def time_sync(
     newest transaction stamped before the last forward jump, or the live
     newest transaction when no jump is outstanding. Both reads ignore rows
     stamped later than the current effective clock, because such a row can
-    only have been written while a previous bad push had moved the clock into
-    the future. A bad forward push therefore cannot ratchet the clock, not
-    even when the same dashboard tab repeats it after a correction: the next
+    only have been written while a bad push had moved the clock into the
+    future. A bad forward push therefore cannot ratchet the clock, not even
+    when the same dashboard tab repeats it after a correction: the next
     truthful browser always pulls the clock back past rows the jumped clock
-    mis-stamped. A backward correction also drops that snapshot, so the guard
-    returns to the live (still cutoff-filtered) audit trail.
+    mis-stamped. The snapshot itself is retired only by a *genuine*
+    correction — one that lands back at the clock the appliance would show had
+    it never been jumped — so a partial rewind (2099 -> 2098) keeps the guard
+    armed and a tap written in that window cannot become the next floor.
 
     Args:
         request: Incoming ASGI request (loopback check; not X-Forwarded-For).

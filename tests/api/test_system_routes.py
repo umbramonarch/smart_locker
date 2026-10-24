@@ -21,6 +21,7 @@ from smart_locker.database.repositories import (
 from smart_locker.services.time_sync import (
     MAX_VALID_EPOCH_MS,
     MIN_VALID_EPOCH_MS,
+    get_lan_forward_floor_epoch,
     get_time_offset_seconds,
 )
 
@@ -373,6 +374,127 @@ class TestSystemTimeSyncLanBackdatingBound:
         assert _synced_ok(lan_client, fast_ms)
         again = _synced_ok(lan_client, _truthful_ms())
         assert again["drift_seconds"] == pytest.approx(-240.0, abs=10.0)
+        assert abs(get_time_offset_seconds()) < 5.0
+
+    def test_partial_rewind_keeps_the_snapshot_until_a_real_correction(
+        self, lan_client, db_session
+    ):
+        """A 2099 -> 2098 rewind keeps the snapshot, so a tap in that window cannot re-pin the clock.
+
+        Exact six-step sequence from review finding `system_routes.py:315`::
+            2099 push -> 2098 push -> borrow -> truthful sync -> 2099 push
+            -> truthful sync
+
+        The 2098 push is a rewind that lands *above* the pre-jump clock, so it
+        must not retire the snapshot: the appliance is still ~72 years fast, and
+        a borrow in that window stamps a poison row that the live-path cutoff
+        (2098 + 5 s) happily accepts.
+        """
+        _seed_past_transaction(db_session)
+        assert get_lan_forward_floor_epoch() is None
+        ms_2099 = int(datetime(2099, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        ms_2098 = int(datetime(2098, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+        # 1. Phone A at 2099: forward jump, snapshot = real history.
+        assert _synced_ok(lan_client, ms_2099)["method"] == "memory_offset"
+        snapshot = get_lan_forward_floor_epoch()
+        assert snapshot is not None
+        assert snapshot < time.time()
+
+        # 2. Phone B at 2098: a legal rewind (above the floor) that is still
+        #    ~72 years ahead of real time. `drift_seconds` is negative, but the
+        #    snapshot must survive because the clock is not fixed yet.
+        partial = _synced_ok(lan_client, ms_2098)
+        assert partial["drift_seconds"] < 0
+        assert get_lan_forward_floor_epoch() == snapshot
+
+        # 3. A kiosk borrow stamps a row at 2098.
+        jumped = _seed_jumped_transaction(db_session, "PARTIAL", slot=6)
+        assert jumped.timestamp.year == 2098
+
+        # 4. A truthful browser takes the rewind path against the retained
+        #    snapshot and recovers.
+        first = _synced_ok(lan_client, _truthful_ms())
+        assert first["method"] == "memory_offset"
+        assert first["drift_seconds"] < 0
+        assert abs(get_time_offset_seconds()) < 5.0
+        # The clock is back at real time, so the chain is settled and retired.
+        assert get_lan_forward_floor_epoch() is None
+
+        # 5. Phone A's still-open tab polls 2099 again: the snapshot must be
+        #    the real history, never the 2098 poison row.
+        assert _synced_ok(lan_client, ms_2099)
+        snapshot_again = get_lan_forward_floor_epoch()
+        assert snapshot_again is not None
+        assert snapshot_again == pytest.approx(snapshot, abs=5.0)
+
+        # 6. A truthful browser still recovers, again.
+        second = _synced_ok(lan_client, _truthful_ms())
+        assert second["drift_seconds"] < 0
+        assert abs(get_time_offset_seconds()) < 5.0
+        assert get_lan_forward_floor_epoch() is None
+
+    def test_in_band_repeat_push_never_retires_the_snapshot(
+        self, lan_client, db_session
+    ):
+        """Two wrong browsers agreeing on 2099 must not retire the snapshot via the dead band.
+
+        A sync that lands in the ±5 s dead band looks "already synced", so
+        retiring on it would let the next truthful sync fall through to the
+        live path, whose cutoff (2099 + 5 s) accepts the poison rows and pins
+        the clock. The chain is therefore retired only by a real correction.
+        """
+        _seed_past_transaction(db_session)
+        ms_2099 = int(datetime(2099, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+        assert _synced_ok(lan_client, ms_2099)
+        snapshot = get_lan_forward_floor_epoch()
+        assert snapshot is not None
+
+        # Same phone polls 15 minutes later (dead band against the jumped clock).
+        repeat = lan_client.post("/api/system/time-sync", json={"epoch_ms": ms_2099})
+        assert repeat.status_code == 200
+        assert repeat.json()["synced"] is False
+        assert repeat.json()["method"] == "none"
+        assert get_lan_forward_floor_epoch() == snapshot
+
+        # A tap in the jumped window, then the truthful correction: still 200.
+        assert _seed_jumped_transaction(db_session, "INBAND", slot=7).timestamp.year == 2099
+        assert _synced_ok(lan_client, _truthful_ms())["drift_seconds"] < 0
+        assert abs(get_time_offset_seconds()) < 5.0
+
+    def test_post_power_off_forward_jump_never_blocks_a_truthful_sync(
+        self, lan_client, client, db_session
+    ):
+        """A stale post-power-off clock (simulated via loopback) still syncs forward, and later truthful LAN syncs pass.
+
+        After an unclean power-off `fake-hwclock` restores a clock up to an hour
+        behind, so the first *truthful* jump is forward. The snapshot taken then
+        is anchored to the stale clock and lingers (ADR 0008 residual), but it
+        must never refuse a truthful browser.
+        """
+        _seed_past_transaction(db_session)
+
+        # Simulate the stale Pi clock: the kiosk (loopback) pulls it an hour back.
+        stale_ms = int((time.time() - 3600) * 1000)
+        assert _synced_ok(client, stale_ms)["method"] == "memory_offset"
+        assert get_time_offset_seconds() == pytest.approx(-3600.0, abs=10.0)
+
+        # The first truthful dashboard browser jumps forward to real time.
+        jumped = _synced_ok(lan_client, _truthful_ms())
+        assert jumped["drift_seconds"] == pytest.approx(3600.0, abs=30.0)
+        assert abs(get_time_offset_seconds()) < 5.0
+
+        # The snapshot lingers (documented residual) ...
+        assert get_lan_forward_floor_epoch() is not None
+
+        # ... yet truthful syncs are never refused.
+        again = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": _truthful_ms()}
+        )
+        assert again.status_code == 200
+        assert again.json()["synced"] is False
+        assert again.json()["method"] == "none"
         assert abs(get_time_offset_seconds()) < 5.0
 
     def test_forward_jump_from_a_fast_browser_is_pulled_back(

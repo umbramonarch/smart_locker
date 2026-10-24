@@ -65,6 +65,15 @@ _time_offset_seconds: float = 0.0
 # backdating. Managed through note/gather/clear below, never directly.
 _lan_forward_floor_epoch: float | None = None
 
+# Baseline of the forward-jump chain: the offset-corrected clock as it stood
+# just before the first jump, plus the monotonic instant it was read. Together
+# they estimate the clock had it never been jumped (`anchor_clock + elapsed`),
+# which is what decides whether a later rewind is a real correction (retire the
+# snapshot) or merely a smaller wrong future clock (keep it). Cleared with the
+# floor.
+_lan_forward_anchor_clock: float | None = None
+_lan_forward_anchor_monotonic: float | None = None
+
 
 def now_utc() -> datetime:
     """Return the synced current UTC time as a timezone-aware datetime.
@@ -104,9 +113,12 @@ def reset_time_offset() -> None:
     the LAN backdating bound to the live audit trail.
     """
     global _time_offset_seconds, _lan_forward_floor_epoch
+    global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
     with _time_sync_lock:
         _time_offset_seconds = 0.0
         _lan_forward_floor_epoch = None
+        _lan_forward_anchor_clock = None
+        _lan_forward_anchor_monotonic = None
 
 
 def effective_now_epoch() -> float:
@@ -137,30 +149,97 @@ def get_lan_forward_floor_epoch() -> float | None:
 
 
 def note_lan_forward_jump(pre_jump_floor_epoch: float) -> None:
-    """Remember the audit floor that predates a forward LAN clock jump.
+    """Remember the audit floor and baseline that predate a forward LAN jump.
 
     Only the first jump in a chain is recorded, so jumping 2099 -> 2100
     cannot raise the floor over the rows the first jump already mis-stamped.
+    The current (pre-jump) clock and a monotonic instant are stored alongside
+    the floor so a later sync can tell a genuine correction from a smaller
+    wrong future clock. Read under ``_time_sync_lock`` here rather than via
+    ``effective_now_epoch`` to avoid re-entering the same lock.
 
     Args:
         pre_jump_floor_epoch: Newest transaction time (epoch seconds) read
             before the jump; 0.0 when the audit trail was empty.
     """
     global _lan_forward_floor_epoch
+    global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
     with _time_sync_lock:
-        if _lan_forward_floor_epoch is None:
-            _lan_forward_floor_epoch = pre_jump_floor_epoch
+        if _lan_forward_floor_epoch is not None:
+            return
+        _lan_forward_floor_epoch = pre_jump_floor_epoch
+        _lan_forward_anchor_clock = time.time() + _time_offset_seconds
+        _lan_forward_anchor_monotonic = time.monotonic()
+
+
+def get_lan_forward_anchor_clock() -> float | None:
+    """Return the pre-jump clock baseline of the outstanding jump chain.
+
+    Returns:
+        float | None: The offset-corrected clock (epoch seconds) read just
+        before the first forward LAN jump of the chain, or None when no chain
+        is outstanding.
+    """
+    with _time_sync_lock:
+        return _lan_forward_anchor_clock
+
+
+def lan_forward_floor_honest_now() -> float | None:
+    """Estimate what the clock would read had the jump chain never happened.
+
+    Adds the monotonic time elapsed since the anchor to the pre-jump clock, so
+    the estimate keeps moving even while the appliance clock is stuck in a
+    jumped state.
+
+    Returns:
+        float | None: Estimated truthful clock (epoch seconds), or None when
+        no chain is outstanding (no anchor to extrapolate from).
+    """
+    with _time_sync_lock:
+        if _lan_forward_anchor_clock is None or _lan_forward_anchor_monotonic is None:
+            return None
+        return _lan_forward_anchor_clock + (
+            time.monotonic() - _lan_forward_anchor_monotonic
+        )
+
+
+def should_retire_lan_forward_floor(post_sync_epoch: float) -> bool:
+    """Whether a correction brought the clock back to the pre-jump baseline.
+
+    A rewind that merely swaps one wrong future clock for a smaller one (2099
+    -> 2098) must NOT retire the snapshot: the appliance may still be ahead of
+    real time, so rows written next are still mis-stamped and would otherwise
+    poison the very floor the snapshot protects. The snapshot is retired only
+    once the clock is no longer ahead of where an unjumped clock would be, so
+    the live cutoff — which then drops nothing but genuine future rows — is
+    authoritative again.
+
+    Args:
+        post_sync_epoch: The effective clock (epoch seconds) after the sync.
+
+    Returns:
+        bool: True when the recorded floor may be dropped.
+    """
+    honest_now = lan_forward_floor_honest_now()
+    if honest_now is None:
+        # No chain (or no anchor): nothing to protect, so allow the cleanup.
+        return get_lan_forward_floor_epoch() is not None
+    return post_sync_epoch <= honest_now + DRIFT_THRESHOLD_SECONDS
 
 
 def clear_lan_forward_floor() -> None:
-    """Drop the recorded forward-jump floor after the clock is corrected.
+    """Drop the recorded forward-jump floor and its anchor.
 
-    Called once a backward correction is applied, so the bound reverts to the
-    live audit trail (including any rows stamped during the bad window).
+    Called once a correction is *confirmed* genuine (see
+    ``should_retire_lan_forward_floor``), so the bound reverts to the live
+    audit trail.
     """
     global _lan_forward_floor_epoch
+    global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
     with _time_sync_lock:
         _lan_forward_floor_epoch = None
+        _lan_forward_anchor_clock = None
+        _lan_forward_anchor_monotonic = None
 
 
 def _try_set_system_clock(epoch_seconds: int) -> bool:
