@@ -55,8 +55,12 @@ class DeviceNotFound(Exception):
     """The requested locker device ID does not exist in SQLite."""
 
 
-def _cancel_pending_bind_for_device(device_id: int) -> None:
-    """Cancel any armed pending NFC tag bind for ``device_id``."""
+def _cancel_pending_bind_for_device(device_id: int) -> bool:
+    """Cancel any armed pending NFC tag bind for ``device_id``.
+
+    Returns:
+        True if an armed bind for ``device_id`` was cancelled, False otherwise.
+    """
     ctx_mod = sys.modules.get("smart_locker.api.app_context")
     if ctx_mod is not None:
         ctx = getattr(ctx_mod, "context", None)
@@ -67,6 +71,23 @@ def _cancel_pending_bind_for_device(device_id: int) -> None:
                 pending = getattr(ctx, "pending_tag_bind", None)
                 if pending is not None and getattr(pending, "device_id", None) == device_id:
                     assign_fn(ctx, None)
+                    return True
+    return False
+
+
+def _broadcast_cancelled_bind() -> None:
+    """Broadcast ``tag_bind_failed`` when a deleted device had an armed bind."""
+    ctx_mod = sys.modules.get("smart_locker.api.app_context")
+    if ctx_mod is not None:
+        ctx = getattr(ctx_mod, "context", None)
+        broadcast_fn = getattr(ctx, "broadcast_sse", None) if ctx is not None else None
+        if callable(broadcast_fn):
+            broadcast_fn(
+                {
+                    "event": "tag_bind_failed",
+                    "reason": "Device was deleted.",
+                }
+            )
 
 
 def _require_valid_slot(locker_slot: int) -> None:
@@ -273,18 +294,26 @@ class DeviceRegistrationService:
         return device
 
     @staticmethod
-    def delete_registered_device(db: Session, device_id: int) -> dict[str, Any]:
-        """Permanently delete a registered locker device and clear Excel Location.
+    def delete_registered_device(
+        db: Session,
+        device_id: int,
+        performed_by_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Permanently delete a registered locker device and update Excel Location.
 
         Acquires ``USER_STATE_LOCK``, cancels any armed pending NFC tag bind
-        for ``device_id``, detaches transaction logs (backfilling device
-        snapshots and logging a synthetic return if currently borrowed),
-        deletes the ``Device`` row from SQLite, commits, and best-effort
-        clears the device's ``Location`` cell in the catalog Excel.
+        for ``device_id`` (broadcasting ``tag_bind_failed`` if one was armed),
+        detaches transaction logs (backfilling device snapshots and logging a
+        synthetic return if currently borrowed), deletes the ``Device`` row
+        from SQLite, commits, and best-effort updates the device's
+        ``Location`` cell in the catalog Excel (clearing it to ``""`` when
+        available, or writing the borrower's display name when the device was
+        on loan so the non-locker catalog row retains its holder).
 
         Args:
             db: Active database session.
             device_id: Primary key ID of the device to delete.
+            performed_by_id: Optional admin user ID performing the deletion.
 
         Returns:
             Dict with ``id``, ``pm_number``, ``name``, and ``locker_slot``
@@ -294,19 +323,29 @@ class DeviceRegistrationService:
             DeviceNotFound: No device exists with ``device_id``.
         """
         with USER_STATE_LOCK:
-            _cancel_pending_bind_for_device(device_id)
-            deleted = DeviceRepository(db).delete_device(device_id)
+            cancelled_bind = _cancel_pending_bind_for_device(device_id)
+            deleted = DeviceRepository.delete_device(
+                db, device_id, performed_by_id=performed_by_id
+            )
             if deleted is None:
                 raise DeviceNotFound("Device not found.")
+            borrower_name = deleted.pop("borrower_name", None)
             try:
                 db.commit()
             except Exception:
                 db.rollback()
                 raise
 
+        if cancelled_bind:
+            _broadcast_cancelled_bind()
+
         from config.settings import SOURCE_EXCEL_PATH
 
-        clear_deleted_device_location(SOURCE_EXCEL_PATH, deleted["pm_number"])
+        clear_deleted_device_location(
+            SOURCE_EXCEL_PATH,
+            deleted["pm_number"],
+            location=borrower_name or "",
+        )
         logger.info(
             "Deleted registered locker device %s (id=%d, pm=%s, slot=%s).",
             deleted["name"],

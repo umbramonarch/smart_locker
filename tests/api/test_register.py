@@ -898,14 +898,20 @@ class TestAdminDeviceDeleteApi:
         events = []
         while not mock_context.sse_queue.empty():
             events.append(mock_context.sse_queue.get_nowait())
-        assert events == [{
-            "event": "device_updated",
-            "device_id": device.id,
-            "pm_number": "PM-001",
-            "status": "deleted",
-            "owner": "",
-            "deleted": True,
-        }]
+        assert events == [
+            {
+                "event": "tag_bind_failed",
+                "reason": "Device was deleted.",
+            },
+            {
+                "event": "device_updated",
+                "device_id": device.id,
+                "pm_number": "PM-001",
+                "status": "deleted",
+                "owner": "",
+                "deleted": True,
+            },
+        ]
 
         # The same PM can be re-registered from the catalog immediately.
         mock_context.pending_tag_bind = None

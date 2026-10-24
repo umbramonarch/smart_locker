@@ -283,7 +283,9 @@ def dashboard_delete_device(
     device, preserves borrow/return history via
     ``TransactionLog.device_pm_snapshot`` / ``device_name_snapshot``
     (``device_id`` is set to NULL; a currently borrowed unit logs a
-    synthetic return), and best-effort clears the Excel ``Location`` cell.
+    synthetic return), and best-effort updates the Excel ``Location`` cell
+    (clearing it to ``""`` when available or preserving the borrower's
+    display name when borrowed).
 
     Args:
         device_id: Primary key of the locker device to delete.

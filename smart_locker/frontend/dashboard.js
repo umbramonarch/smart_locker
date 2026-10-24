@@ -924,7 +924,7 @@ function renderAdminOverlay() {
     const slotAction = `<button type="button" class="admin-tag-btn" data-slot-id="${esc(d.id != null ? String(d.id) : '')}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(d.locker_slot != null ? String(d.locker_slot) : '')}">Slot</button>`;
     const ownerAction = `<button type="button" class="admin-tag-btn" data-pm="${esc(d.pm_number)}" data-owner="${esc(d.borrower_name || '')}" data-in-locker="1">Owner</button>`;
     const deleteAction = d.id != null
-      ? `<button type="button" class="admin-tag-btn admin-device-delete" data-delete-device-id="${esc(String(d.id))}" data-delete-device-pm="${esc(d.pm_number)}" data-delete-device-name="${esc(d.name)}">Delete Device</button>`
+      ? `<button type="button" class="admin-tag-btn admin-device-delete" data-delete-device-id="${esc(String(d.id))}" data-delete-device-pm="${esc(d.pm_number)}" data-delete-device-name="${esc(d.name)}" data-delete-device-borrower="${esc(d.borrower_name || '')}">Delete Device</button>`
       : '';
     return `
       <tr>
@@ -1244,12 +1244,15 @@ async function deleteUserPermanently(userId, name, btn) {
  * @param {string} pm - Equipment PM number.
  * @param {string} name - Device display name.
  * @param {HTMLButtonElement} btn - Button that triggered the action.
+ * @param {string} [borrower] - Current borrower display name when the device is on loan.
  * @returns {Promise<void>}
  */
-async function deleteDevicePermanently(deviceId, pm, name, btn) {
+async function deleteDevicePermanently(deviceId, pm, name, btn, borrower) {
   const status = document.getElementById('admin-tag-status');
   const label = name ? `${name} (${pm})` : pm;
-  if (!window.confirm(`Delete ${label} from the locker database? Its slot and NFC tag will be freed.`)) return;
+  const holder = borrower || (devicesData.find(d => d.id === deviceId)?.borrower_name) || '';
+  const loanNote = holder ? ` It is currently borrowed by ${holder}.` : '';
+  if (!window.confirm(`Delete ${label} from the locker database?${loanNote} Its slot and NFC tag will be freed.`)) return;
   if (status) status.textContent = '';
   if (btn) btn.disabled = true;
   try {
@@ -1440,7 +1443,8 @@ function initEvents() {
         Number(deleteDeviceBtn.dataset.deleteDeviceId),
         deleteDeviceBtn.dataset.deleteDevicePm || '',
         deleteDeviceBtn.dataset.deleteDeviceName || '',
-        deleteDeviceBtn
+        deleteDeviceBtn,
+        deleteDeviceBtn.dataset.deleteDeviceBorrower || ''
       );
     }
     const bindUserBtn = e.target.closest('[data-bind-user-name]');

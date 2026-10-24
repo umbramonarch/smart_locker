@@ -936,6 +936,37 @@ class TestDashboardDeviceDeleteApi:
         # The catalog workbook's Location cell was cleared too.
         assert (_location_cell(path, "PM-001") or "") == ""
 
+    def test_delete_borrowed_device_preserves_holder_in_excel_and_logs_notes(
+        self, client, test_user, test_devices, tmp_path, monkeypatch, db_session
+    ):
+        """Deleting a BORROWED device keeps the borrower's display name in the
+        Excel Location cell (now a non-locker item) and logs a clear note."""
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-001", "Camera", "Locker"],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+        device = test_devices[0]
+        DeviceRepository.borrow(db_session, device, test_user.id)
+        TransactionRepository.log_borrow(db_session, test_user.id, device.id)
+        db_session.commit()
+
+        resp = client.post(f"/api/dashboard/devices/{device.id}/delete")
+        assert resp.status_code == 200
+
+        after = client.get("/api/dashboard/inventory").json()
+        row = next(r for r in after if r["pm_number"] == "PM-001")
+        assert row["in_locker"] is False
+        assert row["location"] == test_user.display_name
+        assert _location_cell(path, "PM-001") == test_user.display_name
+
+        tx_rows = client.get("/api/dashboard/transactions").json()
+        assert tx_rows[0]["transaction_type"] == "return"
+        assert (
+            tx_rows[0]["notes"]
+            == f"removed from locker database while borrowed by {test_user.display_name}"
+        )
+
     def test_frontend_wires_delete_with_sse_deleted_guard(self):
         """dashboard.js and app.js wire permanent deletion; the kiosk SSE
         device_updated handler closes a detail overlay for deleted units."""
@@ -943,9 +974,11 @@ class TestDashboardDeviceDeleteApi:
         delete_device = _js_function(dash, "deleteDevicePermanently")
 
         # The dashboard admin table routes its Delete buttons to the helper,
-        # which POSTs the dashboard delete endpoint.
+        # which warns when borrowed and POSTs the dashboard delete endpoint.
         assert "data-delete-device-id" in dash
+        assert "data-delete-device-borrower" in dash
         assert "deleteDevicePermanently(" in dash
+        assert "It is currently borrowed by" in delete_device
         assert "`/api/dashboard/devices/${deviceId}/delete`" in delete_device
         assert "method: 'POST'" in delete_device
 
@@ -953,11 +986,12 @@ class TestDashboardDeviceDeleteApi:
         delete_registered = _js_function(app, "deleteRegisteredDevice")
 
         # The kiosk Register Device list wires its Delete button to the helper,
-        # which POSTs the admin delete endpoint.
+        # which warns when borrowed and POSTs the admin delete endpoint.
         assert (
             "deleteBtn.addEventListener('click', "
             "() => { deleteRegisteredDevice(dev); });" in app
         )
+        assert "It is currently borrowed by" in delete_registered
         assert "`/api/admin/devices/${dev.id}/delete`" in delete_registered
 
         # The kiosk device_updated SSE guard closes the open detail overlay

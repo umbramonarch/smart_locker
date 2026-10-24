@@ -53,10 +53,12 @@ def _default_site_overlay(monkeypatch):
 def _isolate_last_sync(tmp_path, monkeypatch):
     """Keep last-sync JSON off the repo disk and reset in-memory state per test."""
     monkeypatch.setenv("SMART_LOCKER_LAST_SYNC_PATH", str(tmp_path / "last_sync.json"))
-    from smart_locker.sync import sync_status
+    from smart_locker.sync import location_writeback, sync_status
     sync_status.reset()
+    location_writeback._pending_cleared_pms.clear()
     yield
     sync_status.reset()
+    location_writeback._pending_cleared_pms.clear()
 
 
 @pytest.fixture()

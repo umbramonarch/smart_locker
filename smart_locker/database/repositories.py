@@ -12,7 +12,7 @@ Notes: All write operations call session.flush() to assign IDs immediately
 
 import logging
 from datetime import date, datetime, timezone
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
@@ -287,9 +287,6 @@ class DeviceRepository:
     borrow/return state transitions, metadata updates from source imports,
     device creation with full field support, and permanent device deletion.
     """
-
-    def __init__(self, session: Session | None = None) -> None:
-        self.session = session
 
     @staticmethod
     def find_by_id(session: Session, device_id: int) -> Device | None:
@@ -614,53 +611,69 @@ class DeviceRepository:
             logger.info("Updated device metadata: %s (pm=%s)", device.name, device.pm_number)
         return changed
 
+    @staticmethod
     def delete_device(
-        self: Any, device_id: int
+        session: Session,
+        device_id: int,
+        performed_by_id: int | None = None,
     ) -> dict[str, Any] | None:
         """Permanently delete a device row, preserving transaction history.
 
-        Supports both ``DeviceRepository.delete_device(session, device_id)``
-        and ``DeviceRepository(session).delete_device(device_id)``. If the
-        device is currently borrowed, logs a synthetic return transaction
-        before detaching all transaction log rows (backfilling
-        ``device_pm_snapshot`` and ``device_name_snapshot`` and setting
-        ``device_id = None``) and deleting the ``Device`` row.
+        If the device is currently borrowed, logs a synthetic return
+        transaction noting that the unit was removed from the locker database
+        while borrowed by the holder (recording ``performed_by_id`` when an
+        admin session is present) before detaching all transaction log rows
+        (backfilling ``device_pm_snapshot`` and ``device_name_snapshot`` and
+        setting ``device_id = None``) and deleting the ``Device`` row.
 
         Args:
+            session: Active database session.
             device_id: Primary key ID of the device to delete.
+            performed_by_id: Optional admin user ID performing the deletion.
 
         Returns:
-            Dict with ``id``, ``pm_number``, ``name``, and ``locker_slot``
-            of the deleted device, or ``None`` if not found.
+            Dict with ``id``, ``pm_number``, ``name``, ``locker_slot``, and
+            ``borrower_name`` (``None`` when not borrowed) of the deleted
+            device, or ``None`` if not found.
         """
-        session: Session = (
-            cast(Session, self.session)
-            if isinstance(self, DeviceRepository)
-            else cast(Session, self)
-        )
         device = session.get(Device, device_id)
         if device is None:
             return None
+
+        borrower_name: str | None = None
+        if (
+            device.status == DeviceStatus.BORROWED
+            and device.current_borrower_id is not None
+        ):
+            borrower = device.current_borrower or session.get(
+                User, device.current_borrower_id
+            )
+            if borrower is not None and (borrower.display_name or "").strip():
+                borrower_name = borrower.display_name.strip()
+            notes = (
+                f"removed from locker database while borrowed by {borrower_name}"
+                if borrower_name
+                else "removed from locker database while borrowed"
+            )
+            TransactionRepository.log_return(
+                session,
+                user_id=device.current_borrower_id,
+                device_id=device.id,
+                notes=notes,
+                performed_by_id=performed_by_id,
+                user_name_snapshot=borrower_name,
+                device_pm_snapshot=device.pm_number,
+                device_name_snapshot=device.name,
+            )
+            DeviceRepository.return_device(session, device)
 
         meta: dict[str, Any] = {
             "id": device.id,
             "pm_number": device.pm_number,
             "name": device.name,
             "locker_slot": device.locker_slot,
+            "borrower_name": borrower_name,
         }
-        if (
-            device.status == DeviceStatus.BORROWED
-            and device.current_borrower_id is not None
-        ):
-            TransactionRepository.log_return(
-                session,
-                user_id=device.current_borrower_id,
-                device_id=device.id,
-                notes="returned to locker (device deleted)",
-                device_pm_snapshot=device.pm_number,
-                device_name_snapshot=device.name,
-            )
-            DeviceRepository.return_device(session, device)
 
         TransactionRepository.detach_device_transactions(
             session, device.id, device.pm_number, device.name

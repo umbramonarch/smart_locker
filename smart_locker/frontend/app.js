@@ -3640,11 +3640,14 @@ async function unbindDeviceTag(dev) {
  * Permanently delete a registered device from the locker database after
  * confirmation, freeing its locker slot and NFC tag. Refreshes the bind list
  * and the kiosk grids so freed slots show immediately.
- * @param {Object} dev - Device row (id, name, pm_number).
+ * @param {Object} dev - Device row (id, name, pm_number, borrower_name).
  * @returns {Promise<void>}
  */
 async function deleteRegisteredDevice(dev) {
-  if (!confirm(`Delete ${dev.name} (${dev.pm_number}) from the locker database? Its slot and NFC tag will be freed.`)) {
+  const loanNote = dev.borrower_name
+    ? ` It is currently borrowed by ${dev.borrower_name}.`
+    : '';
+  if (!confirm(`Delete ${dev.name} (${dev.pm_number}) from the locker database?${loanNote} Its slot and NFC tag will be freed.`)) {
     return;
   }
   if (USE_DEMO) {

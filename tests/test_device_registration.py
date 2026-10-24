@@ -332,46 +332,78 @@ class TestDeleteRegisteredDevice:
             assert log.device_name_snapshot == "Deletable Scope"
 
     def test_deleting_borrowed_device_logs_synthetic_return_and_frees_borrow(
-        self, db_session
+        self, db_session, tmp_path, monkeypatch
     ):
-        """A BORROWED unit logs a synthetic return before deletion and the
-        borrower's active loan count drops to zero."""
+        """A BORROWED unit logs a synthetic return with the borrower's name and
+        performed_by_id, frees the loan count, and preserves the borrower's
+        display name in the Excel Location cell."""
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-DEL", "Deletable Scope", "Locker"],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+
         device = self._make_device(db_session)
         user = self._make_borrower(db_session)
+        admin = UserRepository.create(
+            db_session,
+            display_name="Admin",
+            uid_hmac="hmac-admin",
+            encrypted_card_uid="encrypted-admin",
+            role="admin",
+        )
         DeviceRepository.borrow(db_session, device, user.id)
         TransactionRepository.log_borrow(db_session, user.id, device.id)
         assert DeviceRepository.count_borrowed_by_users(db_session) == {user.id: 1}
 
-        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+        DeviceRegistrationService.delete_registered_device(
+            db_session, device.id, performed_by_id=admin.id
+        )
 
         logs = db_session.execute(select(TransactionLog)).scalars().all()
         assert [(t.transaction_type, t.notes) for t in logs] == [
             (TransactionType.BORROW, None),
-            (TransactionType.RETURN, "returned to locker (device deleted)"),
+            (
+                TransactionType.RETURN,
+                "removed from locker database while borrowed by Borrower",
+            ),
         ]
         synthetic = logs[1]
         assert synthetic.user_id == user.id
-        assert synthetic.performed_by_id is None
+        assert synthetic.performed_by_id == admin.id
         assert synthetic.device_id is None
         assert synthetic.device_pm_snapshot == "PM-DEL"
         assert synthetic.device_name_snapshot == "Deletable Scope"
 
-        # The borrower's loan is freed even though they never returned it.
+        # The borrower's loan is freed in SQLite while Excel keeps the holder.
         assert DeviceRepository.count_borrowed_by_users(db_session).get(user.id, 0) == 0
         db_session.expire_all()
         assert DeviceRepository.get_borrowed_by_user(db_session, user.id) == []
+        ws = load_workbook(path).active
+        assert ws.cell(row=2, column=3).value == "Borrower"
 
     def test_delete_cancels_armed_pending_tag_bind_for_that_device(
         self, db_session, monkeypatch
     ):
-        """An armed sticker-bind window aimed at the deleted device is cancelled."""
+        """An armed sticker-bind window aimed at the deleted device is cancelled
+        and broadcasts a tag_bind_failed SSE event."""
         device = self._make_device(db_session)
-        stub = SimpleNamespace(pending_tag_bind=PendingTagBind(device_id=device.id))
+        events = []
+        stub = SimpleNamespace(
+            pending_tag_bind=PendingTagBind(device_id=device.id),
+            broadcast_sse=lambda payload: events.append(dict(payload)),
+        )
         monkeypatch.setattr(ctx_module, "context", stub)
 
         DeviceRegistrationService.delete_registered_device(db_session, device.id)
 
         assert stub.pending_tag_bind is None
+        assert events == [
+            {
+                "event": "tag_bind_failed",
+                "reason": "Device was deleted.",
+            }
+        ]
 
     def test_delete_leaves_pending_bind_armed_for_a_different_device(
         self, db_session, monkeypatch
@@ -413,11 +445,12 @@ class TestDeleteRegisteredDevice:
         self, db_session, tmp_path, monkeypatch, scheduled
     ):
         """A missing/locked workbook cannot fail the SQLite deletion; the
-        cleared Location is queued for the next scheduled write-back."""
+        cleared Location is persisted to disk and applied after a restart."""
         from smart_locker.sync import location_writeback as wb_module
 
+        missing_path = tmp_path / "missing.xlsx"
         monkeypatch.setattr(
-            "config.settings.SOURCE_EXCEL_PATH", str(tmp_path / "missing.xlsx")
+            "config.settings.SOURCE_EXCEL_PATH", str(missing_path)
         )
         with wb_module._scheduled_lock:
             wb_module._pending_cleared_pms.clear()
@@ -429,13 +462,26 @@ class TestDeleteRegisteredDevice:
         db_session.expire_all()
         assert db_session.get(Device, device.id) is None
         assert DeviceRepository.find_by_pm(db_session, "PM-DEL") is None
-        # The PM stays queued and a write-back was scheduled for the retry.
+        # The PM stays queued in memory and on disk, and a write-back was scheduled.
         assert pm_match_key("PM-DEL") in wb_module._pending_cleared_pms
+        assert wb_module._pending_cleared_persist_path().exists()
         assert scheduled == [True]
 
-        # Do not leak the queued key into other tests.
-        with wb_module._scheduled_lock:
-            wb_module._pending_cleared_pms.discard(pm_match_key("PM-DEL"))
+        # Simulate a kiosk service restart while the share was down, then
+        # bring the workbook online and run write_location.
+        wb_module._pending_cleared_pms.reset_memory()
+        assert len(wb_module._pending_cleared_pms) == 0
+
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-DEL", "Deletable Scope", "Locker"],
+        ])
+        wb_module.write_location(db_session, path)
+
+        ws = load_workbook(path).active
+        assert (ws.cell(row=2, column=3).value or "") == ""
+        assert pm_match_key("PM-DEL") not in wb_module._pending_cleared_pms
+        assert not wb_module._pending_cleared_persist_path().exists()
 
     def test_raises_device_not_found_for_unknown_id(self, db_session):
         """Deleting a device id that does not exist raises DeviceNotFound."""
