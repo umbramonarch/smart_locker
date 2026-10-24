@@ -1,0 +1,304 @@
+"""
+File: test_time_sync.py
+Description: Unit and service tests for offline Raspberry Pi browser clock
+             synchronization (smart_locker.services.time_sync), calibration
+             date propagation, TransactionLog UTC default propagation, and
+             deploy sudoers rules.
+Project: smart_locker/tests
+Notes: Run with: python -m pytest tests/test_time_sync.py -v
+"""
+
+import subprocess
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from smart_locker.database.models import DeviceStatus
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    TransactionRepository,
+    UserRepository,
+)
+from smart_locker.domain.dates import set_utc_clock, utc_now
+from smart_locker.services.calibration import (
+    calibration_fields,
+    calibration_info,
+    calibration_snapshot,
+    calibration_state,
+    days_left,
+)
+from smart_locker.services.time_sync import (
+    DRIFT_THRESHOLD_SECONDS,
+    MAX_VALID_EPOCH_MS,
+    MIN_VALID_EPOCH_MS,
+    get_time_offset_seconds,
+    now_utc,
+    reset_time_offset,
+    sync_time_from_client,
+    today_local,
+)
+from smart_locker.sync import location_writeback, sync_status
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestTimeSyncService:
+    """Unit tests for sync_time_from_client, now_utc, and today_local."""
+
+    def test_plus_three_days_drift_updates_today_calibration_and_models(
+        self, db_session
+    ):
+        """A +3 day client drift updates today_local, calibration_info, and TransactionLog.timestamp."""
+        base_today = date.today()
+        base_utc = datetime.now(timezone.utc)
+        due_in_two_days = base_today + timedelta(days=2)
+
+        # Before sync: due in 2 days -> due_soon (+2 days left)
+        before_cal = calibration_info(due_in_two_days)
+        assert before_cal["calibration_days_left"] == 2
+        assert before_cal["calibration_state"] == "due_soon"
+
+        # Simulate client clock +3 days ahead of system time
+        three_days_ms = int((time.time() + 3 * 86400) * 1000)
+        result = sync_time_from_client(three_days_ms)
+
+        assert result["ok"] is True
+        assert result["synced"] is True
+        assert result["method"] == "memory_offset"
+        assert result["drift_seconds"] == pytest.approx(3 * 86400, abs=5.0)
+        assert get_time_offset_seconds() == pytest.approx(3 * 86400, abs=5.0)
+
+        # today_local() and now_utc() immediately reflect +3 days
+        assert today_local() == base_today + timedelta(days=3)
+        assert (now_utc() - base_utc).total_seconds() == pytest.approx(
+            3 * 86400, abs=5.0
+        )
+
+        # calibration_info(), calibration_fields(), calibration_snapshot(), days_left(), calibration_state()
+        after_cal = calibration_info(due_in_two_days)
+        assert after_cal["calibration_days_left"] == -1
+        assert after_cal["calibration_state"] == "overdue"
+        assert "overdue by 1 day(s)" in (after_cal["calibration_warning"] or "")
+        assert calibration_fields(due_in_two_days) == after_cal
+        assert days_left(due_in_two_days) == -1
+        assert calibration_state(due_in_two_days) == "overdue"
+        snap_today, _ = calibration_snapshot()
+        assert snap_today == base_today + timedelta(days=3)
+
+        # TransactionLog.timestamp default (via models._utcnow -> domain.dates.utc_now) reflects +3 days
+        user = UserRepository.create(
+            db_session,
+            display_name="Clock Tester",
+            uid_hmac="clock-hmac-1",
+            encrypted_card_uid="enc-1",
+        )
+        device = DeviceRepository.create(
+            db_session,
+            name="Fluke 87V",
+            device_type="Multimeter",
+            pm_number="PM-CLK-1",
+            locker_slot=1,
+            calibration_due=due_in_two_days,
+        )
+        DeviceRepository.borrow(db_session, device, user.id)
+        tx = TransactionRepository.log_borrow(
+            db_session, user_id=user.id, device_id=device.id
+        )
+        db_session.commit()
+
+        assert tx.timestamp is not None
+        tx_utc = (
+            tx.timestamp
+            if tx.timestamp.tzinfo is not None
+            else tx.timestamp.replace(tzinfo=timezone.utc)
+        )
+        assert (tx_utc - base_utc).total_seconds() == pytest.approx(
+            3 * 86400, abs=10.0
+        )
+
+    def test_sync_status_and_writeback_use_synced_clock(self):
+        """sync_status and location_writeback timestamps follow the synced clock."""
+        three_days_ms = int((time.time() + 3 * 86400) * 1000)
+        sync_time_from_client(three_days_ms)
+        expected_date = (datetime.now(timezone.utc) + timedelta(days=3)).date()
+
+        sync_status.record_error("manual", "test error")
+        snap = sync_status.get()
+        assert snap["at"] is not None
+        assert datetime.fromisoformat(snap["at"]).date() == expected_date
+        assert snap["ago"] == "just now"
+
+        wb_res = location_writeback.WritebackResult(written=1, saved=True)
+        location_writeback._remember_writeback(wb_res)
+        last_wb = location_writeback.last_writeback()
+        assert last_wb is not None
+        assert datetime.fromisoformat(last_wb["at"]).date() == expected_date
+
+    @pytest.mark.parametrize(
+        "bad_epoch_ms",
+        [
+            MIN_VALID_EPOCH_MS - 1,  # 2024-12-31T23:59:59.999Z
+            0,
+            -1_000_000,
+            MAX_VALID_EPOCH_MS + 1,  # 2100-01-01T00:00:00.001Z
+            9_999_999_999_999,
+            True,
+            False,
+            "1750000000000",
+            1750000000000.5,
+            None,
+        ],
+    )
+    def test_sanity_bounds_reject_invalid_timestamps(self, bad_epoch_ms):
+        """Pre-2025, post-2100, boolean, float, string, or None timestamps raise ValueError."""
+        with pytest.raises(ValueError, match="epoch_ms"):
+            sync_time_from_client(bad_epoch_ms)  # type: ignore[arg-type]
+        assert get_time_offset_seconds() == 0.0
+
+    @pytest.mark.parametrize("delta_sec", [0.0, 1.5, -2.5, 4.9, -4.9])
+    def test_small_drift_within_threshold_does_not_sync_or_call_sudo(
+        self, monkeypatch, delta_sec
+    ):
+        """Drifts within ±5 seconds return synced=False and never invoke subprocess.run."""
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.subprocess.run", fake_run
+        )
+
+        client_ms = int((time.time() + delta_sec) * 1000)
+        result = sync_time_from_client(client_ms)
+
+        assert result["ok"] is True
+        assert result["synced"] is False
+        assert result["method"] == "none"
+        assert abs(result["drift_seconds"]) <= DRIFT_THRESHOLD_SECONDS
+        assert get_time_offset_seconds() == 0.0
+        assert calls == []
+
+    def test_second_sync_with_same_drifted_clock_is_noop(self):
+        """Once the fallback offset is applied, a repeat sync at the same client time is within ±5s."""
+        target_ms = int((time.time() + 86400) * 1000)
+        first = sync_time_from_client(target_ms)
+        assert first["synced"] is True
+        assert first["method"] == "memory_offset"
+
+        second = sync_time_from_client(target_ms)
+        assert second["ok"] is True
+        assert second["synced"] is False
+        assert second["method"] == "none"
+        assert abs(second["drift_seconds"]) <= DRIFT_THRESHOLD_SECONDS
+
+    def test_system_clock_sudo_date_success_resets_memory_offset(
+        self, monkeypatch
+    ):
+        """When sudo /usr/bin/date succeeds on the Pi, method is system_clock and offset resets to 0.0."""
+        calls: list[tuple[list[str], dict]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((list(cmd), kwargs))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.subprocess.run", fake_run
+        )
+
+        # Pre-seed a non-zero fallback offset to prove sudo success clears it
+        sync_time_from_client(int((time.time() + 1000) * 1000))
+
+        calls.clear()
+        reset_time_offset()
+        target_sec = int(time.time()) + 7200
+        result = sync_time_from_client(target_sec * 1000)
+
+        assert result["ok"] is True
+        assert result["synced"] is True
+        assert result["method"] == "system_clock"
+        assert get_time_offset_seconds() == 0.0
+        assert len(calls) == 1
+        cmd, kwargs = calls[0]
+        assert cmd == [
+            "sudo",
+            "-n",
+            "/usr/bin/date",
+            "-u",
+            "-s",
+            f"@{target_sec}",
+        ]
+        assert kwargs["timeout"] == 3
+        assert kwargs["check"] is False
+        assert kwargs["capture_output"] is True
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            "nonzero",
+            "timeout",
+            "oserror",
+        ],
+    )
+    def test_system_clock_failure_falls_back_to_memory_offset(
+        self, monkeypatch, failure
+    ):
+        """Non-zero exit, TimeoutExpired, or OSError from sudo date falls back to memory_offset."""
+
+        def fake_run(cmd, **kwargs):
+            if failure == "nonzero":
+                return SimpleNamespace(
+                    returncode=1, stdout="", stderr="sudo: a password is required"
+                )
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=3)
+            raise OSError("sudo not found")
+
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.subprocess.run", fake_run
+        )
+
+        target_ms = int((time.time() + 3600) * 1000)
+        result = sync_time_from_client(target_ms)
+
+        assert result["ok"] is True
+        assert result["synced"] is True
+        assert result["method"] == "memory_offset"
+        assert get_time_offset_seconds() == pytest.approx(3600.0, abs=5.0)
+
+    def test_domain_utc_now_fallback_when_clock_cleared(self):
+        """domain.dates.utc_now falls back to datetime.now(timezone.utc) if hook is None."""
+        try:
+            set_utc_clock(None)
+            dt = utc_now()
+            assert dt.tzinfo == timezone.utc
+            assert abs((dt - datetime.now(timezone.utc)).total_seconds()) < 2.0
+        finally:
+            set_utc_clock(now_utc)
+
+
+class TestDeploySudoersClockSync:
+    """Verify sudoers template and apply-sudoers.sh grant /usr/bin/date -u -s @[0-9]* with LF endings."""
+
+    def test_sudoers_template_grants_date_epoch_rule_and_uses_lf(self):
+        """deploy/install/sudoers-smart-locker includes the restricted date rule and has LF endings."""
+        path = REPO_ROOT / "deploy" / "install" / "sudoers-smart-locker"
+        raw = path.read_bytes()
+        assert b"\r\n" not in raw, "sudoers-smart-locker must use LF line endings"
+        text = raw.decode("utf-8")
+        assert (
+            "__APP_USER__ ALL=(root) NOPASSWD: /usr/bin/date -u -s @[0-9]*"
+            in text
+        )
+
+    def test_apply_sudoers_script_mentions_clock_sync_and_uses_lf(self):
+        """deploy/install/apply-sudoers.sh references /usr/bin/date -u -s @[0-9]* and has LF endings."""
+        path = REPO_ROOT / "deploy" / "install" / "apply-sudoers.sh"
+        raw = path.read_bytes()
+        assert b"\r\n" not in raw, "apply-sudoers.sh must use LF line endings"
+        text = raw.decode("utf-8")
+        assert "/usr/bin/date -u -s @[0-9]*" in text

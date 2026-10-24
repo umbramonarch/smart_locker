@@ -265,8 +265,8 @@ used — this trips people up because most of them are only ever invoked *indire
 | `wheelhouse/` | Where those downloaded `.whl` files sit | Read automatically by `install.sh`/`update.sh` — you never touch it directly |
 | `system-packages/` | Holds the `python3-pyscard` `.deb` (auto-filled by `build-wheelhouse.sh`, see Step 0b) | Read automatically by `install.sh` if offline; installed via plain `apt` if online |
 | `systemd/smart-locker.service` | Defines the backend as a systemd service (auto-restart, boot-start) | Installed by `install.sh`; started manually the first time — Section 5 |
-| `install/sudoers-smart-locker` | Grants the app account passwordless sudo for *only* restarting its own service, running updates, and `systemctl poweroff` | Installed by `apply-sudoers.sh`; powers **Software Update** and **Shut down** — Section 9 |
-| `install/apply-sudoers.sh` | Renders the sudoers template to `/etc/sudoers.d/smart-locker` after `visudo -cf` | Called by `install.sh` and `update.sh`; SSH once on an existing Pi if Shut down 500s |
+| `install/sudoers-smart-locker` | Grants the app account passwordless sudo for *only* restarting its own service, running updates, `systemctl poweroff`, and `/usr/bin/date -u -s @[0-9]*` (browser clock sync) | Installed by `apply-sudoers.sh`; powers **Software Update**, **Shut down**, and automatic offline clock sync — Section 9 |
+| `install/apply-sudoers.sh` | Renders the sudoers template to `/etc/sudoers.d/smart-locker` after `visudo -cf` | Called by `install.sh` and `update.sh`; SSH once on an existing Pi if Shut down or clock sync lacks the rule |
 | `install/update.sh` | Applies gitignored locker-updates/ from USB (backup + health-check + auto-rollback) | Runs later, whenever you ship an update — Section 9 |
 | `kiosk/start-kiosk.sh` | Launches Chromium fullscreen once the backend is up | Installed by `install.sh`; runs automatically at every graphical login — Section 5 |
 | `kiosk/smart-locker-kiosk.desktop` | The autostart entry that triggers `start-kiosk.sh` | Installed by `install.sh` into the app user's autostart folder |
@@ -931,7 +931,11 @@ cursor and scroll. Tap the dashboard clock **5× within 8 s** to open all regist
 `SMART_LOCKER_ASSET_LABEL` plus a live search filter over PM number, device, user, and
 type), and NFC unbind / arm-bind / owner edit
 in the client. Tag binds still complete at the kiosk: tap the sticker on the
-locker reader. If `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
+locker reader. Opening `/dashboard` from any PC or phone also automatically synchronizes
+the offline, RTC-less Pi's clock (`POST /api/system/time-sync` on load, every 15 minutes,
+and on tab focus; drifts beyond ±5 s run `sudo -n /usr/bin/date -u -s @<epoch>` or update
+the in-memory clock offset) and re-fetches calibration badges when the date changes. If
+`SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
 
 **Download Excel:** the admin panel can generate a Devices / Transactions / Users snapshot
@@ -1308,6 +1312,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/users/{user_id}/remove` | Soft-deactivate a user row (public; 409 on last active admin or outstanding borrowed devices) |
 | `POST` | `/api/dashboard/users/{user_id}/reactivate` | Reactivate a soft-deactivated user (public; 409 when an active user holds the same name) |
 | `DELETE` | `/api/dashboard/users/{user_id}` | Permanently delete a user row (also `POST /api/dashboard/users/{user_id}/delete`; public). Merges loans and transaction history into `reassign_to_user_id` or an active duplicate name, else returns borrowed devices to the locker and snapshots the name on transaction logs |
+| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public) |
 | `GET` | `/api/events` | SSE stream — card-tap, auth, and session events (kiosk loopback only) |
 
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,

@@ -9,7 +9,7 @@ Notes: Users store an HMAC digest (indexed for O(1) lookup) and an AES-GCM
 """
 
 import enum
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
@@ -23,6 +23,8 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from smart_locker.domain.dates import utc_now
 
 
 class Base(DeclarativeBase):
@@ -65,9 +67,13 @@ def _utcnow() -> datetime:
     """Return the current UTC time as a timezone-aware datetime.
 
     Used as the default factory for all timestamp columns so that every
-    row records when it was created or last modified in a consistent timezone.
+    row records when it was created or last modified in a consistent
+    timezone. Reads the process-wide synced clock
+    (``smart_locker.domain.dates.utc_now``, wired to
+    ``services.time_sync.now_utc``) so transaction timestamps follow the
+    browser-synced time on the offline, RTC-less Pi.
     """
-    return datetime.now(timezone.utc)
+    return utc_now()
 
 
 class User(Base):

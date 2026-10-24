@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from config.settings import calibration_warn_days
 from smart_locker.domain.dates import parse_calibration_due
+from smart_locker.services.time_sync import today_local
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +23,8 @@ CalibrationState = Literal["ok", "due_soon", "due", "overdue"]
 
 
 def _today() -> date:
-    """The reference date — the patch point tests freeze."""
-    return date.today()
+    """The reference date (browser-synced clock) — the patch point tests freeze."""
+    return today_local()
 
 
 def _as_date(due: date | datetime | str | None) -> date | None:
@@ -48,7 +49,7 @@ def _evaluate(
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
-        today: Reference date; defaults to ``date.today()``.
+        today: Reference date; defaults to the synced today (``_today()``).
         warn_days: Pre-fetched due-soon warning window in days; defaults to
             ``calibration_warn_days()``.
 
@@ -96,7 +97,7 @@ def days_left(
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
-        today: Reference date; defaults to ``date.today()``.
+        today: Reference date; defaults to the synced today (``_today()``).
 
     Returns:
         ``(due - today).days``, or None when there is no usable date.
@@ -113,7 +114,7 @@ def calibration_state(
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
-        today: Reference date; defaults to ``date.today()``.
+        today: Reference date; defaults to the synced today (``_today()``).
 
     Returns:
         ``"overdue"`` when due < today, ``"due"`` when due == today,
@@ -132,7 +133,7 @@ def calibration_warning_message(
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
-        today: Reference date; defaults to ``date.today()``.
+        today: Reference date; defaults to the synced today (``_today()``).
 
     Returns:
         A warning or note string, or None when calibration is ok or unset.
@@ -152,7 +153,7 @@ def borrow_block_reason(
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
-        today: Reference date; defaults to ``date.today()``.
+        today: Reference date; defaults to the synced today (``_today()``).
 
     Returns:
         Always None.
@@ -169,7 +170,7 @@ def calibration_fields(
 
     Args:
         due: Calibration due value (date/datetime/ISO string) or None.
-        today: Reference date; defaults to ``date.today()``.
+        today: Reference date; defaults to the synced today (``_today()``).
         warn_days: Pre-fetched due-soon warning window in days; defaults to
             ``calibration_warn_days()``.
 
@@ -184,5 +185,7 @@ def calibration_fields(
     }
 
 
+# Legacy alias. ``calibration_info(due, today=None)`` defaults ``today`` to
+# ``_today()`` (the browser-synced date) via ``_evaluate`` when today is None.
 calibration_info = calibration_fields
 

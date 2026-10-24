@@ -18,11 +18,12 @@ from fastapi.responses import FileResponse
 import smart_locker.api.app_context as ctx_module
 from smart_locker.api.deps import (
     _FRONTEND_DIR,
-    _START_TIME,
+    _START_MONOTONIC,
     _is_loopback_request,
     _last_update_status,
+    _push_sse,
 )
-from smart_locker.api.schemas import TapRequest
+from smart_locker.api.schemas import TapRequest, TimeSyncRequest
 from config.settings import (
     asset_label,
     calibration_warn_days,
@@ -34,6 +35,7 @@ from config.settings import (
 )
 from smart_locker.database.engine import check_database_health
 from smart_locker.nfc.factory import fake_reader_enabled
+from smart_locker.services.time_sync import sync_time_from_client
 from smart_locker.sync import sync_status
 
 router = APIRouter()
@@ -127,7 +129,9 @@ def health() -> dict[str, Any]:
 
     return {
         "status": "ok" if db_ok else "degraded",
-        "uptime_seconds": round(time.time() - _START_TIME, 1),
+        # Monotonic: a `sudo date` wall-clock jump from the browser clock
+        # sync can never skew this negative or by days.
+        "uptime_seconds": max(0.0, round(time.monotonic() - _START_MONOTONIC, 1)),
         "database": db_ok,
         "nfc_reader": reader_running,
         "fake_reader": fake_reader_enabled(),
@@ -136,6 +140,40 @@ def health() -> dict[str, Any]:
         "last_writeback": last_writeback,
         "update": _last_update_status(),
     }
+
+
+@router.post("/api/system/time-sync")
+def time_sync(body: TimeSyncRequest) -> dict[str, Any]:
+    """Synchronize the appliance clock from the caller's browser time (no auth).
+
+    Any PC or phone opening the dashboard POSTs its epoch milliseconds here;
+    the backend pushes the time into the OS clock (passwordless sudo date on
+    the Pi) or an in-memory fallback offset, so calibration badges,
+    transaction timestamps, and the kiosk clock stay correct on the offline,
+    RTC-less Pi. The schema-level sanity bounds (2025-01-01Z .. 2100-01-01Z)
+    and the service-level validation reject malformed clocks with 422 so a
+    bad request can never corrupt the clock. When a sync is applied, a
+    ``device_updated`` SSE nudge is broadcast so open kiosk screens refresh
+    their calibration badges immediately.
+
+    Args:
+        body: TimeSyncRequest with the client ``epoch_ms`` (and an optional
+            ISO timestamp kept for diagnostics only).
+
+    Returns:
+        dict: ``{"ok": True, "synced": bool, "drift_seconds": float,
+        "method": "none"|"system_clock"|"memory_offset", "server_time": str}``.
+
+    Raises:
+        HTTPException: 422 when ``epoch_ms`` fails the sanity window.
+    """
+    try:
+        result = sync_time_from_client(body.epoch_ms)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if result.get("synced"):
+        _push_sse({"event": "device_updated", "time_synced": True})
+    return result
 
 
 # --- Dev / Simulation Endpoints (no-hardware harness) -----------------------

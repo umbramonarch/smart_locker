@@ -64,6 +64,47 @@
         }
       }
     },
+    "/api/system/time-sync": {
+      "post": {
+        "summary": "Time Sync",
+        "description": "Synchronize the appliance clock from the caller's browser time (no auth).\n\nAny PC or phone opening the dashboard POSTs its epoch milliseconds here;\nthe backend pushes the time into the OS clock (passwordless sudo date on\nthe Pi) or an in-memory fallback offset, so calibration badges,\ntransaction timestamps, and the kiosk clock stay correct on the offline,\nRTC-less Pi. The schema-level sanity bounds (2025-01-01Z .. 2100-01-01Z)\nand the service-level validation reject malformed clocks with 422 so a\nbad request can never corrupt the clock. When a sync is applied, a\n``device_updated`` SSE nudge is broadcast so open kiosk screens refresh\ntheir calibration badges immediately.\n\nArgs:\n    body: TimeSyncRequest with the client ``epoch_ms`` (and an optional\n        ISO timestamp kept for diagnostics only).\n\nReturns:\n    dict: ``{\"ok\": True, \"synced\": bool, \"drift_seconds\": float,\n    \"method\": \"none\"|\"system_clock\"|\"memory_offset\", \"server_time\": str}``.\n\nRaises:\n    HTTPException: 422 when ``epoch_ms`` fails the sanity window.",
+        "operationId": "time_sync_api_system_time_sync_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimeSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Time Sync Api System Time Sync Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/dev/status": {
       "get": {
         "summary": "Dev Status",
@@ -2209,6 +2250,36 @@
         "type": "object",
         "title": "TapRequest",
         "description": "Request body for POST /api/dev/tap."
+      },
+      "TimeSyncRequest": {
+        "properties": {
+          "epoch_ms": {
+            "type": "integer",
+            "maximum": 4102444800000.0,
+            "minimum": 1735689600000.0,
+            "title": "Epoch Ms",
+            "description": "Client wall-clock in milliseconds since the Unix epoch (sanity window 2025-01-01T00:00:00Z .. 2100-01-01T00:00:00Z)."
+          },
+          "iso": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Iso",
+            "description": "Optional client ISO-8601 timestamp (diagnostics only)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "epoch_ms"
+        ],
+        "title": "TimeSyncRequest",
+        "description": "Request body for POST /api/system/time-sync (browser clock sync)."
       },
       "UserDeleteBody": {
         "properties": {

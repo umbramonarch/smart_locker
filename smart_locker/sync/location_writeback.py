@@ -24,7 +24,6 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -36,6 +35,7 @@ from sqlalchemy.orm import Session
 from config.settings import in_locker_token
 from smart_locker.database.models import Device, DeviceStatus
 from smart_locker.database.repositories import DeviceRepository
+from smart_locker.services.time_sync import now_utc
 from smart_locker.sync.source_import import (
     find_column,
     location_candidates,
@@ -187,7 +187,7 @@ def _remember_writeback(result: WritebackResult) -> None:
     """
     global _last_writeback
     snapshot = {
-        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "at": now_utc().isoformat(timespec="seconds"),
         "error": result.error,
         "saved": result.saved,
         "written": result.written,

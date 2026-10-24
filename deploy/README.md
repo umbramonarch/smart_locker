@@ -13,7 +13,7 @@ locker file-share (CIFS) mount, and an offline Python install.
 |---|---|
 | `.env.pi.example` | Environment template for the Pi — copy to the repo root as `.env`. Paths are pre-filled for the share mount. |
 | `install/install.sh` | One-shot, idempotent provisioner. Run as root from the repo: `sudo bash deploy/install/install.sh` (`bash <script>` is intentional — exFAT copies strip the +x bit, see `../GUIDE.md` 3c). |
-| `install/sudoers-smart-locker` | Sudoers template: restart own service, launch `update.sh`, `systemctl poweroff`. |
+| `install/sudoers-smart-locker` | Sudoers template: restart own service, launch `update.sh`, `systemctl poweroff`, `/usr/bin/date -u -s @[0-9]*` (browser clock sync). |
 | `install/apply-sudoers.sh` | Renders the template to `/etc/sudoers.d/smart-locker` after `visudo -cf`. |
 | `install/update.sh` | Applies gitignored `locker-updates/` from USB into `$APP_DIR/locker-updates` (backup, swap, health, rollback). |
 | `install/build-wheelhouse.sh` | Builds the **complete** offline kit in one run: downloads all Python wheels for offline install **and** auto-fetches the `python3-pyscard` `.deb` into `deploy/system-packages/`. Works from an aarch64 host directly, OR from any other machine (e.g. Windows/x86_64) via pip's cross-platform `--platform`/`--python-version`/`--abi` flags — no aarch64 hardware needed to build it. Targets Python 3.13 / cp313 (trixie). |
