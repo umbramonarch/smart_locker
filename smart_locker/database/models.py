@@ -201,7 +201,8 @@ class Device(Base):
         back_populates="borrowed_devices"
     )
     transactions: Mapped[list["TransactionLog"]] = relationship(
-        back_populates="device"
+        back_populates="device",
+        passive_deletes=True,
     )
 
     __table_args__ = (
@@ -226,8 +227,8 @@ class TransactionLog(Base):
     user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
-    device_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("devices.id"), nullable=False
+    device_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("devices.id", ondelete="SET NULL"), nullable=True
     )
     transaction_type: Mapped[TransactionType] = mapped_column(
         Enum(TransactionType), nullable=False
@@ -243,12 +244,18 @@ class TransactionLog(Base):
     user_name_snapshot: Mapped[str | None] = mapped_column(
         String(100), nullable=True
     )
+    device_pm_snapshot: Mapped[str | None] = mapped_column(
+        String(50), nullable=True
+    )
+    device_name_snapshot: Mapped[str | None] = mapped_column(
+        String(200), nullable=True
+    )
 
     # Relationships
     user: Mapped[User | None] = relationship(
         back_populates="transactions", foreign_keys=[user_id]
     )
     performed_by: Mapped[User | None] = relationship(foreign_keys=[performed_by_id])
-    device: Mapped[Device] = relationship(back_populates="transactions")
+    device: Mapped[Device | None] = relationship(back_populates="transactions")
 
     __table_args__ = (Index("ix_transaction_logs_timestamp", "timestamp"),)

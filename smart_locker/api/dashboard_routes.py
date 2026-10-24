@@ -50,7 +50,12 @@ from smart_locker.services.calibration import (
     calibration_fields,
     calibration_snapshot,
 )
-from smart_locker.services.device_registration import InvalidSlot, set_locker_slot
+from smart_locker.services.device_registration import (
+    DeviceNotFound,
+    DeviceRegistrationService,
+    InvalidSlot,
+    set_locker_slot,
+)
 from smart_locker.services.owner_edit import (
     CatalogUnavailable,
     InvalidOwnerRequest,
@@ -264,6 +269,68 @@ def dashboard_set_slot_by_pm(
     }
 
 
+@router.delete("/api/dashboard/devices/{device_id}")
+@router.post("/api/dashboard/devices/{device_id}/delete")
+def dashboard_delete_device(
+    device_id: int,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Permanently delete a registered locker device (public dashboard).
+
+    Id-keyed twin of the kiosk admin delete, minus the kiosk session.
+    Removes the ``devices`` row from SQLite (freeing its slot and NFC tag
+    for immediate reuse), cancels an armed pending tag bind aimed at the
+    device, preserves borrow/return history via
+    ``TransactionLog.device_pm_snapshot`` / ``device_name_snapshot``
+    (``device_id`` is set to NULL; a currently borrowed unit logs a
+    synthetic return), and best-effort updates the Excel ``Location`` cell
+    (clearing it to ``""`` when available or preserving the borrower's
+    display name when borrowed).
+
+    Args:
+        device_id: Primary key of the locker device to delete.
+        db: Database session (injected by ``get_db``).
+
+    Returns:
+        dict: ``ok``, ``deleted``, ``id``, ``device_id``, ``pm_number``,
+            ``name``, ``locker_slot``.
+
+    Raises:
+        HTTPException: 404 if the device does not exist.
+    """
+    try:
+        deleted = DeviceRegistrationService.delete_registered_device(db, device_id)
+    except DeviceNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+    if ctx_module.context is not None:
+        ctx_module.context.broadcast_sse(
+            {
+                "event": "device_updated",
+                "device_id": deleted["id"],
+                "pm_number": deleted["pm_number"],
+                "status": "deleted",
+                "owner": "",
+                "deleted": True,
+            }
+        )
+    logger.info(
+        "Dashboard deleted registered device %s (id=%s, pm=%s).",
+        deleted["name"],
+        deleted["id"],
+        deleted["pm_number"],
+    )
+    return {
+        "ok": True,
+        "deleted": True,
+        "id": deleted["id"],
+        "device_id": deleted["id"],
+        "pm_number": deleted["pm_number"],
+        "name": deleted["name"],
+        "locker_slot": deleted["locker_slot"],
+    }
+
+
 @router.get("/api/dashboard/owners")
 def dashboard_owners(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Names for the owner-edit dropdown (public).
@@ -452,7 +519,7 @@ def dashboard_transactions(db: Session = Depends(get_db)) -> list[dict[str, Any]
         result.append({
             "timestamp": t.timestamp.strftime("%Y-%m-%d %H:%M:%S") if t.timestamp else None,
             "user_name": t.user.display_name if t.user else (t.user_name_snapshot or ""),
-            "device_name": t.device.name if t.device else "",
+            "device_name": t.device.name if t.device else (t.device_name_snapshot or ""),
             "transaction_type": t.transaction_type.value,
             "performed_by": t.performed_by.display_name if t.performed_by else "",
             "notes": t.notes,

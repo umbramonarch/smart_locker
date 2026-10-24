@@ -740,12 +740,14 @@ body {
 }
 
 /* Permanent delete is the strongest danger action in the table. */
-.admin-user-delete {
+.admin-user-delete,
+.admin-device-delete {
   border-color: #ef4444;
   color: #ef4444;
 }
 
-.admin-user-delete:hover {
+.admin-user-delete:hover,
+.admin-device-delete:hover {
   border-color: #ef4444;
   background: #ef4444;
   color: #ffffff;

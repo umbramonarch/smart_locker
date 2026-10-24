@@ -1285,6 +1285,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/admin/devices/{id}/owner` | Assign or clear the borrower of a locker device (SQLite-first, mirrors Excel Location) |
 | `POST` | `/api/admin/devices/{id}/bind-tag` | 60s window to bind the next sticker to that device |
 | `POST` | `/api/admin/devices/{id}/unbind-tag` | Clear the sticker HMAC on that device |
+| `DELETE` | `/api/admin/devices/{id}` | Permanently delete a locker device from SQLite (also `POST /api/admin/devices/{id}/delete`; snapshots transaction history, frees slot/tag, updates Excel Location) |
 | `POST` | `/api/admin/sync-source` | Trigger the source Excel import now |
 | `GET` | `/api/admin/export-excel` | Download the full database as `.xlsx` |
 | `GET` | `/api/dashboard/devices` | Public locker inventory (SQLite, no auth) |
@@ -1294,6 +1295,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/owner` | Change owner/borrower of a locker PM (SQLite-first + Excel mirror) or non-locker PM (Excel); public |
 | `POST` | `/api/dashboard/devices/{device_id}/slot` | Move a locker device to slot 1..MAX_LOCKER_SLOT (shared slots allowed; public) |
 | `POST` | `/api/dashboard/slot` | Move a locker device by PM to slot 1..MAX_LOCKER_SLOT (shared slots allowed; public) |
+| `DELETE` | `/api/dashboard/devices/{device_id}` | Permanently delete a locker device from SQLite (also `POST /api/dashboard/devices/{device_id}/delete`; public; snapshots transaction history, frees slot/tag, updates Excel Location) |
 | `POST` | `/api/dashboard/bind-tag` | Arm 60s NFC bind for a locker PM (public; tap at the reader) |
 | `POST` | `/api/dashboard/unbind-tag` | Clear sticker HMAC on a locker PM (public) |
 | `POST` | `/api/kiosk/display` | Kiosk heartbeat of the current screen |

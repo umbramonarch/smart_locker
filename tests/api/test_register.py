@@ -2,8 +2,9 @@
 File: test_register.py
 Description: Tests for self-registration (approved-name gate plus the Plan 06
              cardless "Pending Card" claim path), admin register, Register
-             Device, the Kiosk Admin owner endpoint on locker devices, and
-             loopback gating of POST /api/register and /cancel.
+             Device, the Kiosk Admin owner endpoint on locker devices,
+             loopback gating of POST /api/register and /cancel, and the
+             Kiosk Admin permanent device deletion endpoint (Plan 08).
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_register.py -v
 """
@@ -808,3 +809,120 @@ class TestAdminDeviceOwnerApi:
                 admin_user.id,
             ),
         ]
+
+
+class TestAdminDeviceDeleteApi:
+    """Kiosk Admin permanent device deletion (Plan 08).
+
+    DELETE /api/admin/devices/{id} and POST /api/admin/devices/{id}/delete
+    remove the locker row, cancel an armed sticker bind for that device,
+    broadcast a device_updated SSE with ``deleted: True``, and free the PM
+    for immediate re-registration from the catalog.
+    """
+
+    def test_delete_requires_session(
+        self, client, mock_context, test_devices, db_session
+    ):
+        """No kiosk session -> 401 for both verbs, nothing changes."""
+        device = test_devices[0]
+        for verb, url in [
+            ("DELETE", f"/api/admin/devices/{device.id}"),
+            ("POST", f"/api/admin/devices/{device.id}/delete"),
+        ]:
+            resp = client.request(verb, url)
+            assert resp.status_code == 401
+        assert DeviceRepository.find_by_id(db_session, device.id) is not None
+
+    def test_delete_rejects_non_admin(
+        self, client, mock_context, test_user, test_devices, db_session
+    ):
+        """A plain user session -> 403 for both verbs, nothing changes."""
+        mock_context.session_mgr.start_session(test_user)
+        device = test_devices[0]
+        for verb, url in [
+            ("DELETE", f"/api/admin/devices/{device.id}"),
+            ("POST", f"/api/admin/devices/{device.id}/delete"),
+        ]:
+            resp = client.request(verb, url)
+            assert resp.status_code == 403
+        assert DeviceRepository.find_by_id(db_session, device.id) is not None
+
+    def test_delete_unknown_device_is_404(self, client, mock_context, admin_user):
+        """An id that does not exist is 404 for both verbs."""
+        mock_context.session_mgr.start_session(admin_user)
+        assert client.delete("/api/admin/devices/99999").status_code == 404
+        assert client.post("/api/admin/devices/99999/delete").status_code == 404
+
+    @pytest.mark.parametrize("verb,suffix", [("delete", ""), ("post", "/delete")])
+    def test_both_verbs_delete_cancel_bind_broadcast_sse_and_free_pm(
+        self, client, mock_context, admin_user, test_devices, db_session,
+        tmp_path, monkeypatch, verb, suffix
+    ):
+        """Both verbs remove the row, cancel the armed bind, broadcast the
+        deleted SSE, and allow re-registering the same PM right away."""
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-001", "Camera", "Locker"],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+        monkeypatch.setattr(
+            "smart_locker.sync.location_writeback.schedule_write_location",
+            lambda: None,
+        )
+        db_session.commit()
+        mock_context.session_mgr.start_session(admin_user)
+        device = test_devices[0]
+        mock_context.pending_tag_bind = PendingTagBind(device_id=device.id)
+        mock_context.broadcast_sse.side_effect = (
+            lambda payload: mock_context.sse_queue.put_nowait(dict(payload))
+        )
+
+        resp = client.request(verb, f"/api/admin/devices/{device.id}{suffix}")
+
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "success": True,
+            "deleted": True,
+            "id": device.id,
+            "device_id": device.id,
+            "pm_number": "PM-001",
+            "name": "Camera",
+            "locker_slot": 1,
+        }
+        db_session.expunge_all()
+        assert DeviceRepository.find_by_id(db_session, device.id) is None
+        assert DeviceRepository.find_by_pm(db_session, "PM-001") is None
+        # The armed sticker-bind window aimed at the device was cancelled.
+        assert mock_context.pending_tag_bind is None
+
+        events = []
+        while not mock_context.sse_queue.empty():
+            events.append(mock_context.sse_queue.get_nowait())
+        assert events == [
+            {
+                "event": "tag_bind_failed",
+                "reason": "Device was deleted.",
+            },
+            {
+                "event": "device_updated",
+                "device_id": device.id,
+                "pm_number": "PM-001",
+                "status": "deleted",
+                "owner": "",
+                "deleted": True,
+            },
+        ]
+
+        # The same PM can be re-registered from the catalog immediately.
+        mock_context.pending_tag_bind = None
+        again = client.post(
+            "/api/admin/devices/register",
+            json={"pm_number": "PM-001", "locker_slot": device.locker_slot},
+        )
+        assert again.status_code == 200
+        assert again.json()["pm_number"] == "PM-001"
+        db_session.expunge_all()
+        re_registered = DeviceRepository.find_by_pm(db_session, "PM-001")
+        assert re_registered is not None
+        assert re_registered.status == DeviceStatus.AVAILABLE
+        assert mock_context.pending_tag_bind.device_id == re_registered.id

@@ -860,6 +860,90 @@
         }
       }
     },
+    "/api/admin/devices/{device_id}/delete": {
+      "post": {
+        "summary": "Delete Admin Device",
+        "description": "Permanently delete a registered locker device (admin).\n\nRemoves the ``devices`` row from SQLite (freeing its slot and NFC tag\nfor immediate reuse), cancels an armed pending tag bind aimed at the\ndevice, preserves borrow/return history via\n``TransactionLog.device_pm_snapshot`` / ``device_name_snapshot``\n(``device_id`` is set to NULL; a currently borrowed unit logs a\nsynthetic return with ``performed_by_id``), and best-effort updates the\nExcel ``Location`` cell (clearing it to ``\"\"`` when available or\npreserving the borrower's display name when borrowed).\n\nArgs:\n    device_id: Primary key of the locker device to delete.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    dict: ``success``, ``deleted``, ``id``, ``device_id``,\n        ``pm_number``, ``name``, ``locker_slot``.\n\nRaises:\n    HTTPException: 403 if not admin, 404 if the device does not exist.",
+        "operationId": "delete_admin_device_api_admin_devices__device_id__delete_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Admin Device Api Admin Devices  Device Id  Delete Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/devices/{device_id}": {
+      "delete": {
+        "summary": "Delete Admin Device",
+        "description": "Permanently delete a registered locker device (admin).\n\nRemoves the ``devices`` row from SQLite (freeing its slot and NFC tag\nfor immediate reuse), cancels an armed pending tag bind aimed at the\ndevice, preserves borrow/return history via\n``TransactionLog.device_pm_snapshot`` / ``device_name_snapshot``\n(``device_id`` is set to NULL; a currently borrowed unit logs a\nsynthetic return with ``performed_by_id``), and best-effort updates the\nExcel ``Location`` cell (clearing it to ``\"\"`` when available or\npreserving the borrower's display name when borrowed).\n\nArgs:\n    device_id: Primary key of the locker device to delete.\n    db: Database session (injected by ``get_db``).\n    user_session: The active admin session (injected by\n        ``require_session``).\n\nReturns:\n    dict: ``success``, ``deleted``, ``id``, ``device_id``,\n        ``pm_number``, ``name``, ``locker_slot``.\n\nRaises:\n    HTTPException: 403 if not admin, 404 if the device does not exist.",
+        "operationId": "delete_admin_device_api_admin_devices__device_id__delete",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Admin Device Api Admin Devices  Device Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/sync-source": {
       "post": {
         "summary": "Trigger Source Sync",
@@ -1169,6 +1253,90 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Dashboard Set Slot By Pm Api Dashboard Slot Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/devices/{device_id}/delete": {
+      "post": {
+        "summary": "Dashboard Delete Device",
+        "description": "Permanently delete a registered locker device (public dashboard).\n\nId-keyed twin of the kiosk admin delete, minus the kiosk session.\nRemoves the ``devices`` row from SQLite (freeing its slot and NFC tag\nfor immediate reuse), cancels an armed pending tag bind aimed at the\ndevice, preserves borrow/return history via\n``TransactionLog.device_pm_snapshot`` / ``device_name_snapshot``\n(``device_id`` is set to NULL; a currently borrowed unit logs a\nsynthetic return), and best-effort updates the Excel ``Location`` cell\n(clearing it to ``\"\"`` when available or preserving the borrower's\ndisplay name when borrowed).\n\nArgs:\n    device_id: Primary key of the locker device to delete.\n    db: Database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``deleted``, ``id``, ``device_id``, ``pm_number``,\n        ``name``, ``locker_slot``.\n\nRaises:\n    HTTPException: 404 if the device does not exist.",
+        "operationId": "dashboard_delete_device_api_dashboard_devices__device_id__delete_post",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Delete Device Api Dashboard Devices  Device Id  Delete Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dashboard/devices/{device_id}": {
+      "delete": {
+        "summary": "Dashboard Delete Device",
+        "description": "Permanently delete a registered locker device (public dashboard).\n\nId-keyed twin of the kiosk admin delete, minus the kiosk session.\nRemoves the ``devices`` row from SQLite (freeing its slot and NFC tag\nfor immediate reuse), cancels an armed pending tag bind aimed at the\ndevice, preserves borrow/return history via\n``TransactionLog.device_pm_snapshot`` / ``device_name_snapshot``\n(``device_id`` is set to NULL; a currently borrowed unit logs a\nsynthetic return), and best-effort updates the Excel ``Location`` cell\n(clearing it to ``\"\"`` when available or preserving the borrower's\ndisplay name when borrowed).\n\nArgs:\n    device_id: Primary key of the locker device to delete.\n    db: Database session (injected by ``get_db``).\n\nReturns:\n    dict: ``ok``, ``deleted``, ``id``, ``device_id``, ``pm_number``,\n        ``name``, ``locker_slot``.\n\nRaises:\n    HTTPException: 404 if the device does not exist.",
+        "operationId": "dashboard_delete_device_api_dashboard_devices__device_id__delete",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dashboard Delete Device Api Dashboard Devices  Device Id  Delete"
                 }
               }
             }

@@ -5,10 +5,10 @@ Description: Pi → Excel write-back of the Location column only, matched by PM.
              in-locker token; borrowed writes the borrower's display name.
              Other columns and sheets are left untouched. Never inserts rows.
 Project: smart_locker/sync
-Notes: Called after borrow/return, Register Device, and source import.
-       A locked or missing workbook is logged and skipped — the kiosk and
-       SQLite stay correct; the next sync retries. Dashboard owner edit
-       uses write_location_value for one PM. Unchanged cells skip
+Notes: Called after borrow/return, Register Device, device deletion, and
+       source import. A locked or missing workbook is logged and skipped —
+       the kiosk and SQLite stay correct; the next sync retries. Dashboard
+       owner edit uses write_location_value for one PM. Unchanged cells skip
        the save so a local file-watcher cannot loop. If the sheet changes
        between copy and replace, the write is retried from the latest file
        so catalog edits are not reverted.
@@ -16,6 +16,7 @@ Notes: Called after borrow/return, Register Device, and source import.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -54,6 +55,109 @@ _IO_TIMEOUT_SECONDS = 8.0
 _excel_writer_lock = threading.Lock()
 _scheduled_lock = threading.Lock()
 _scheduled_threads: list[threading.Thread] = []
+
+
+def _pending_cleared_persist_path() -> Path:
+    """JSON path for pending deleted-device Location updates (local disk)."""
+    from smart_locker.sync import sync_status
+
+    return sync_status._persist_path().with_name("pending_cleared_pms.json")
+
+
+class _PendingClearedPms(dict[str, str]):
+    """In-memory and disk-backed map of deleted PM keys to target Location text.
+
+    Supports both set-like operations (``add(key)``, ``discard(key)``,
+    ``key in _pending_cleared_pms``, ``clear()``) and dict mapping from
+    ``pm_match_key(pm_number)`` to the desired Excel ``Location`` cell text
+    (``""`` for available devices, or the borrower's display name when a
+    borrowed device is removed from the locker database). Persisted next to
+    ``last_sync.json`` so a service restart while the CIFS share is down does
+    not lose queued updates.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._loaded = False
+
+    def ensure_loaded(self) -> None:
+        """Load persisted entries from disk once per process/reset."""
+        if self._loaded:
+            return
+        self._loaded = True
+        path = _pending_cleared_persist_path()
+        try:
+            raw = path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except FileNotFoundError:
+            return
+        except (OSError, json.JSONDecodeError, TypeError) as e:
+            logger.warning(
+                "Pending cleared PMs file %s unreadable (%s) — ignoring.",
+                path,
+                e,
+            )
+            return
+        if isinstance(data, dict):
+            for k, v in data.items():
+                key = pm_match_key(str(k))
+                if key and key not in self:
+                    super().__setitem__(key, "" if v is None else str(v))
+        elif isinstance(data, list):
+            for item in data:
+                key = pm_match_key(str(item))
+                if key and key not in self:
+                    super().__setitem__(key, "")
+
+    def _save(self) -> None:
+        """Persist current entries atomically to disk (or unlink if empty)."""
+        path = _pending_cleared_persist_path()
+        if not self:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(dict(self), indent=2), encoding="utf-8")
+            tmp.replace(path)
+        except OSError as e:
+            logger.warning(
+                "Pending cleared PMs file %s not written (%s).", path, e
+            )
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def add(self, key: str, location: str = "") -> None:
+        """Queue ``key`` with target ``location`` (default ``""``) and persist."""
+        self.ensure_loaded()
+        super().__setitem__(key, location)
+        self._save()
+
+    def discard(self, key: str) -> None:
+        """Remove ``key`` if present and persist."""
+        self.ensure_loaded()
+        if key in self:
+            super().pop(key, None)
+            self._save()
+
+    def clear(self) -> None:
+        """Clear all entries in memory and on disk."""
+        super().clear()
+        self._loaded = True
+        self._save()
+
+    def reset_memory(self) -> None:
+        """Clear only in-memory state so the next read reloads from disk (tests)."""
+        super().clear()
+        self._loaded = False
+
+
+_pending_cleared_pms = _PendingClearedPms()
 
 
 class _StaleWorkbook(Exception):
@@ -186,21 +290,33 @@ def _cell_text(value: Any) -> str:
 def _wanted_by_pm(session: Session) -> dict[str, str]:
     """Build PM → Location text for every locker device.
 
+    Includes any pending cleared PMs from recently deleted devices whose
+    Excel ``Location`` cell could not yet be cleared, unless that PM has
+    since been re-registered.
+
     Args:
         session: Active database session (autoflush sees in-request borrows).
 
     Returns:
         Mapping of stripped PM number to the location string to write.
     """
-    wanted: dict[str, str] = {}
+    with _scheduled_lock:
+        _pending_cleared_pms.ensure_loaded()
+        wanted: dict[str, str] = dict(_pending_cleared_pms)
     for device in DeviceRepository.list_all(session):
         pm = (device.pm_number or "").strip()
         if not pm:
             continue
+        key = pm_match_key(pm)
+        if not key:
+            continue
+        with _scheduled_lock:
+            _pending_cleared_pms.discard(key)
         loc = _location_value(device)
         if loc is None:
+            wanted.pop(key, None)
             continue
-        wanted[pm_match_key(pm)] = loc
+        wanted[key] = loc
     return wanted
 
 
@@ -333,6 +449,23 @@ def _write_once(path: Path, wanted: dict[str, str]) -> WritebackResult:
             dest_path.unlink(missing_ok=True)
 
 
+def _discard_cleared_pms(
+    live: dict[str, str], res: WritebackResult
+) -> None:
+    """Remove successfully written deleted-device PMs from ``_pending_cleared_pms``."""
+    if res.error is not None:
+        return
+    with _scheduled_lock:
+        _pending_cleared_pms.ensure_loaded()
+        done = [
+            k
+            for k, v in list(_pending_cleared_pms.items())
+            if k in live and live[k] == v
+        ]
+        for k in done:
+            _pending_cleared_pms.discard(k)
+
+
 def write_location_values(
     source_path: str | Path, wanted: dict[str, str], *, engine: Engine | None = None
 ) -> WritebackResult:
@@ -377,7 +510,9 @@ def write_location_values(
                 if engine is not None:
                     with Session(engine) as session:
                         live = _wanted_by_pm(session)
-                return _write_once(path, live)
+                res = _write_once(path, live)
+                _discard_cleared_pms(live, res)
+                return res
 
         try:
             for attempt in range(1, _MAX_RETRIES + 1):
@@ -488,6 +623,48 @@ def write_location_value(
     if not pm:
         return WritebackResult(error="no_pm")
     return write_location_values(source_path, {pm: (value or "").strip()})
+
+
+def clear_deleted_device_location(
+    source_path: str | Path | None,
+    pm_number: str,
+    location: str = "",
+) -> WritebackResult:
+    """Update a deleted device's Location cell in Excel, queueing retry on failure.
+
+    Best-effort helper called after a device is permanently deleted from
+    SQLite. Writes ``""`` when the device was available in the locker, or the
+    borrower's display name when the device was deleted while borrowed (so the
+    now-non-locker catalog item retains its holder). If the workbook is
+    currently locked or unreachable, the PM key and target location remain in
+    ``_pending_cleared_pms`` (persisted next to ``last_sync.json``) and a
+    background write-back is scheduled so the next successful write-back
+    updates the cell.
+
+    Args:
+        source_path: Path to ``device-list.xlsx`` (or None/empty if unconfigured).
+        pm_number: Equipment number of the deleted device.
+        location: Target Location text (``""`` or borrower display name).
+
+    Returns:
+        WritebackResult from the immediate write attempt.
+    """
+    pm = (pm_number or "").strip()
+    key = pm_match_key(pm)
+    if not key:
+        return WritebackResult(error="no_pm")
+    if not source_path or not str(source_path).strip():
+        return WritebackResult(error="unconfigured")
+    target = (location or "").strip()
+    with _scheduled_lock:
+        _pending_cleared_pms.add(key, target)
+    res = write_location_value(source_path, pm, target)
+    if res.error is None:
+        with _scheduled_lock:
+            _pending_cleared_pms.discard(key)
+    else:
+        schedule_write_location()
+    return res
 
 
 def write_location(session: Session, source_path: str | Path) -> WritebackResult:
