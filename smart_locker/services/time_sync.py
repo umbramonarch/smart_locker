@@ -23,7 +23,16 @@ Notes: The Pi has no battery-backed RTC and no NTP (isolated LAN), so after
        applying the sudoers drop-in on a running Pi heals it without a
        service restart. The forward-jump floor below is API bookkeeping for
        the LAN backdating bound (api/system_routes.py), kept here so one lock
-       owns every piece of in-memory clock state.
+       owns every piece of in-memory clock state. Because fake-hwclock restores
+       the time saved at shutdown, a post-power-off catch-up leaves the
+       floor's baseline behind real time by the whole outage; a small (<= 1 h)
+       correction on a chain opened right after boot re-anchors that baseline
+       (maybe_reanchor_lan_forward_floor) so the chain drains at the next
+       genuine correction instead of lasting until a restart. The re-anchor is
+       refused for a chain opened later (not a catch-up) and for a clock more
+       than LAN_CATCH_UP_MAX_OUTAGE_SECONDS past the baseline, so a far-future
+       bad push cannot be walked down and retired while the appliance is still
+       decades fast.
 """
 
 import logging
@@ -46,6 +55,29 @@ MAX_VALID_EPOCH_MS = 4_102_444_800_000
 
 # Drifts within this window are ignored (no sudo date, no offset change).
 DRIFT_THRESHOLD_SECONDS = 5.0
+
+# Largest inter-browser skew that still counts as evidence about real time
+# when it arrives while a forward-jump chain is open. An ordinary PC or phone
+# with a drifting RTC is minutes off at most (there is no NTP on the locker
+# LAN), so a correction of up to an hour says "the appliance clock is close to
+# what real clients believe" without ever being large enough to be a bad push.
+LAN_REANCHOR_MAX_SKEW_SECONDS = 3600.0
+
+# How far past its baseline an open chain may sit and still be treated as a
+# post-power-off catch-up rather than a bad push into the future. `fake-hwclock`
+# restores the time saved at shutdown, so a real catch-up jumps forward by the
+# whole outage; this window covers an appliance left off for weeks. Beyond it
+# the chain is assumed to be a bad push: only a full correction retires it, and
+# the residual is documented in docs/adr/0008-dashboard-auth-model.md.
+LAN_CATCH_UP_MAX_OUTAGE_SECONDS = 30 * 86400.0
+
+# A chain opened this soon after boot (``time.monotonic()`` is boot-relative on
+# the Pi) was created by the first browser correcting the stale `fake-hwclock`
+# time, so *that* chain is the one whose baseline is short by the outage and is
+# allowed to re-anchor on a small skew. A chain opened later was created from a
+# clock that was already claiming to be current — a bad push — and must not be
+# walkable, or small rewinds could retire it while the appliance is still fast.
+LAN_CATCH_UP_BOOT_WINDOW_SECONDS = 6 * 3600.0
 
 # Hard cap on the sudo date call so a hung sudo cannot wedge the request.
 _SUDO_DATE_TIMEOUT_SECONDS = 3
@@ -73,6 +105,12 @@ _lan_forward_floor_epoch: float | None = None
 # floor.
 _lan_forward_anchor_clock: float | None = None
 _lan_forward_anchor_monotonic: float | None = None
+
+# Whether the outstanding chain was opened while the process was still near
+# boot, i.e. it is the first browser correcting the stale `fake-hwclock` time.
+# Only such a chain has a baseline that is short by the power-off duration, so
+# only it may re-anchor on a small skew; see maybe_reanchor_lan_forward_floor.
+_lan_forward_chain_is_boot_catch_up: bool = False
 
 
 def now_utc() -> datetime:
@@ -114,11 +152,13 @@ def reset_time_offset() -> None:
     """
     global _time_offset_seconds, _lan_forward_floor_epoch
     global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
+    global _lan_forward_chain_is_boot_catch_up
     with _time_sync_lock:
         _time_offset_seconds = 0.0
         _lan_forward_floor_epoch = None
         _lan_forward_anchor_clock = None
         _lan_forward_anchor_monotonic = None
+        _lan_forward_chain_is_boot_catch_up = False
 
 
 def effective_now_epoch() -> float:
@@ -164,12 +204,16 @@ def note_lan_forward_jump(pre_jump_floor_epoch: float) -> None:
     """
     global _lan_forward_floor_epoch
     global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
+    global _lan_forward_chain_is_boot_catch_up
     with _time_sync_lock:
         if _lan_forward_floor_epoch is not None:
             return
         _lan_forward_floor_epoch = pre_jump_floor_epoch
         _lan_forward_anchor_clock = time.time() + _time_offset_seconds
         _lan_forward_anchor_monotonic = time.monotonic()
+        _lan_forward_chain_is_boot_catch_up = (
+            _lan_forward_anchor_monotonic <= LAN_CATCH_UP_BOOT_WINDOW_SECONDS
+        )
 
 
 def get_lan_forward_anchor_clock() -> float | None:
@@ -227,6 +271,58 @@ def should_retire_lan_forward_floor(post_sync_epoch: float) -> bool:
     return post_sync_epoch <= honest_now + DRIFT_THRESHOLD_SECONDS
 
 
+def maybe_reanchor_lan_forward_floor(
+    post_sync_epoch: float, drift_seconds: float
+) -> bool:
+    """Advance a stale catch-up baseline on evidence that the clock is real.
+
+    The baseline is the pre-jump clock, which after a power-off is behind real
+    time by the *entire* outage (`fake-hwclock` restores the shutdown time), so
+    a truthful catch-up lands far above the baseline and would never retire the
+    chain. That matters beyond bookkeeping: while a chain is open the LAN floor
+    is the pre-power-off snapshot, so rows written since boot can be backdated
+    over.
+
+    A small correction in either direction — a normal PC-skew push or rewind —
+    is two clients agreeing that the clock is within
+    ``LAN_REANCHOR_MAX_SKEW_SECONDS`` of right, so it becomes the new baseline
+    and the next genuine correction can retire the chain. The floor is left
+    alone: rows stamped before the jump stay protected.
+
+    The catch-up guard is what keeps this from undoing the anti-ratchet work.
+    A chain opened while the appliance had been up for a while was started from
+    a clock that already claimed to be current, so its baseline is *not* short
+    by an outage — it is a bad push. Re-anchoring that one would let a client
+    walk a wrong future clock down an hour at a time (2099 -> 2098:59 ->
+    2098:58) and then retire the snapshot while still decades fast, so
+    ``LAN_CATCH_UP_BOOT_WINDOW_SECONDS`` limits the re-anchor to a chain opened
+    right after boot, and ``LAN_CATCH_UP_MAX_OUTAGE_SECONDS`` caps how far past
+    the floor even that chain may sit.
+
+    Args:
+        post_sync_epoch: The effective clock (epoch seconds) after the sync.
+        drift_seconds: The drift the sync reported (negative for a rewind).
+
+    Returns:
+        bool: True when the baseline was moved forward.
+    """
+    global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
+    with _time_sync_lock:
+        if _lan_forward_floor_epoch is None:
+            # No chain outstanding: nothing to re-baseline.
+            return False
+        if not _lan_forward_chain_is_boot_catch_up:
+            # Opened from a clock that claimed to be current: not a catch-up.
+            return False
+        if abs(drift_seconds) > LAN_REANCHOR_MAX_SKEW_SECONDS:
+            return False
+        if post_sync_epoch > _lan_forward_floor_epoch + LAN_CATCH_UP_MAX_OUTAGE_SECONDS:
+            return False
+        _lan_forward_anchor_clock = post_sync_epoch
+        _lan_forward_anchor_monotonic = time.monotonic()
+        return True
+
+
 def clear_lan_forward_floor() -> None:
     """Drop the recorded forward-jump floor and its anchor.
 
@@ -236,10 +332,12 @@ def clear_lan_forward_floor() -> None:
     """
     global _lan_forward_floor_epoch
     global _lan_forward_anchor_clock, _lan_forward_anchor_monotonic
+    global _lan_forward_chain_is_boot_catch_up
     with _time_sync_lock:
         _lan_forward_floor_epoch = None
         _lan_forward_anchor_clock = None
         _lan_forward_anchor_monotonic = None
+        _lan_forward_chain_is_boot_catch_up = False
 
 
 def _try_set_system_clock(epoch_seconds: int) -> bool:

@@ -32,6 +32,7 @@ from smart_locker.services.calibration import (
 )
 from smart_locker.services.time_sync import (
     DRIFT_THRESHOLD_SECONDS,
+    LAN_REANCHOR_MAX_SKEW_SECONDS,
     MAX_VALID_EPOCH_MS,
     MIN_VALID_EPOCH_MS,
     clear_lan_forward_floor,
@@ -39,6 +40,7 @@ from smart_locker.services.time_sync import (
     get_lan_forward_floor_epoch,
     get_time_offset_seconds,
     lan_forward_floor_honest_now,
+    maybe_reanchor_lan_forward_floor,
     note_lan_forward_jump,
     now_utc,
     reset_time_offset,
@@ -443,6 +445,78 @@ class TestLanForwardFloorAnchor:
 
         note_lan_forward_jump(2000.0)
         assert get_lan_forward_floor_epoch() == 2000.0
+
+    def test_small_skew_reanchors_a_plausible_catch_up(self, monkeypatch):
+        """A small correction after a post-power-off catch-up moves the baseline forward."""
+        # The Pi was off for 60 h: the clock reads the shutdown time, so the
+        # catch-up baseline is 60 h behind the client.
+        shutdown_clock = 1_000_000.0
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.time.time", lambda: shutdown_clock
+        )
+        monkeypatch.setattr("smart_locker.services.time_sync.time.monotonic", lambda: 0.0)
+        note_lan_forward_jump(shutdown_clock)
+        assert get_lan_forward_anchor_clock() == pytest.approx(shutdown_clock)
+
+        # A client 90 s slow reports near real time (shutdown + 60 h).
+        real_time = shutdown_clock + 60 * 3600.0
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.time.monotonic", lambda: 0.0
+        )
+        assert maybe_reanchor_lan_forward_floor(real_time - 90.0, -90.0) is True
+        assert get_lan_forward_anchor_clock() == pytest.approx(real_time - 90.0)
+        # The floor is untouched: only the retirement baseline moved.
+        assert get_lan_forward_floor_epoch() == pytest.approx(shutdown_clock)
+        # And the chain can now be retired by a genuine correction.
+        assert should_retire_lan_forward_floor(real_time - 95.0) is True
+
+    def test_large_skew_does_not_reanchor(self, monkeypatch):
+        """An hour and beyond is a push, not browser skew, so the baseline stays."""
+        monkeypatch.setattr("smart_locker.services.time_sync.time.time", lambda: 1000.0)
+        monkeypatch.setattr("smart_locker.services.time_sync.time.monotonic", lambda: 0.0)
+        note_lan_forward_jump(1000.0)
+        anchor = get_lan_forward_anchor_clock()
+
+        assert (
+            maybe_reanchor_lan_forward_floor(
+                1000.0 + LAN_REANCHOR_MAX_SKEW_SECONDS + 1, 50_000.0
+            )
+            is False
+        )
+        assert get_lan_forward_anchor_clock() == anchor
+
+    def test_far_future_chain_is_not_reanchorable(self, monkeypatch):
+        """A clock decades past its baseline is a bad push, so no re-anchor (anti-walk-down)."""
+        monkeypatch.setattr("smart_locker.services.time_sync.time.time", lambda: 1000.0)
+        monkeypatch.setattr("smart_locker.services.time_sync.time.monotonic", lambda: 0.0)
+        note_lan_forward_jump(1000.0)
+        anchor = get_lan_forward_anchor_clock()
+
+        # 2099-vs-2026, stepping down an hour at a time: still far outside the
+        # plausible catch-up window, so nothing re-anchors.
+        far_future = 4_000_000_000.0
+        assert maybe_reanchor_lan_forward_floor(far_future, -3600.0) is False
+        assert maybe_reanchor_lan_forward_floor(far_future - 3600.0, -3600.0) is False
+        assert get_lan_forward_anchor_clock() == anchor
+
+    def test_late_chain_is_not_reanchorable(self, monkeypatch):
+        """A chain opened long after boot is a bad push, so small skew never re-anchors it."""
+        monkeypatch.setattr("smart_locker.services.time_sync.time.time", lambda: 1000.0)
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.time.monotonic", lambda: 7 * 86400.0
+        )
+        note_lan_forward_jump(1000.0)
+        anchor = get_lan_forward_anchor_clock()
+
+        # Well inside the outage window and well inside the skew cap, so the
+        # boot window is the only thing refusing it.
+        assert maybe_reanchor_lan_forward_floor(1000.0 + 3600.0, 3600.0) is False
+        assert get_lan_forward_anchor_clock() == anchor
+
+    def test_no_reanchor_without_a_chain(self):
+        """With no outstanding chain there is no baseline to move."""
+        assert maybe_reanchor_lan_forward_floor(1000.0, 10.0) is False
+        assert get_lan_forward_anchor_clock() is None
 
 
 class TestDeploySudoersClockSync:

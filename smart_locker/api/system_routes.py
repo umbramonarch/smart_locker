@@ -51,6 +51,7 @@ from smart_locker.services.time_sync import (
     clear_lan_forward_floor,
     effective_now_epoch,
     get_lan_forward_floor_epoch,
+    maybe_reanchor_lan_forward_floor,
     note_lan_forward_jump,
     should_retire_lan_forward_floor,
     sync_time_from_client,
@@ -305,7 +306,7 @@ def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
 
 
 def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
-    """Apply one clock sync and retire the forward-jump snapshot on a real correction.
+    """Apply one clock sync, retire the snapshot on a real correction, or re-anchor.
 
     Removing the snapshot because *some* rewind happened would be a mistake: a
     partial rewind (2099 -> 2098) is also a negative drift, yet the appliance
@@ -313,6 +314,12 @@ def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
     would poison the live floor the moment the snapshot is gone. The snapshot
     is therefore retired only when ``should_retire_lan_forward_floor`` says the
     clock is no longer ahead of an unjumped clock.
+
+    Every other applied sync may still nudge the baseline forward (see
+    ``maybe_reanchor_lan_forward_floor``). That is what drains the normal
+    post-power-off chain: its baseline is behind real time by the whole outage,
+    so without a small PC-skew correction to re-anchor it the snapshot would
+    stay open — and the LAN floor with it — until the service restarts.
 
     Args:
         epoch_ms: Client-supplied epoch in milliseconds.
@@ -327,9 +334,17 @@ def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
         result = sync_time_from_client(epoch_ms)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if result.get("synced") and float(result.get("drift_seconds") or 0.0) < 0.0:
-        if should_retire_lan_forward_floor(effective_now_epoch()):
-            clear_lan_forward_floor()
+    if not result.get("synced"):
+        return result
+    drift = float(result.get("drift_seconds") or 0.0)
+    post_sync = effective_now_epoch()
+    if drift < 0.0 and should_retire_lan_forward_floor(post_sync):
+        clear_lan_forward_floor()
+    elif maybe_reanchor_lan_forward_floor(post_sync, drift):
+        logger.info(
+            "Clock sync: catch-up baseline re-anchored after a %.0f s skew.",
+            drift,
+        )
     return result
 
 
@@ -365,7 +380,16 @@ def time_sync(
     mis-stamped. The snapshot itself is retired only by a *genuine*
     correction — one that lands back at the clock the appliance would show had
     it never been jumped — so a partial rewind (2099 -> 2098) keeps the guard
-    armed and a tap written in that window cannot become the next floor.
+    armed and a tap written in that window cannot become the next floor. A
+    snapshot taken during a normal post-power-off catch-up is the exception
+    that needs help draining: ``fake-hwclock`` restores the shutdown time, so
+    its baseline is behind real time by the whole outage. On a chain opened
+    within six hours of boot, any applied sync within one hour in either
+    direction (ordinary PC/handset skew) re-anchors that baseline at the
+    post-sync clock without dropping the floor, so the chain closes at the next
+    genuine correction. A chain opened later in the run is never re-anchored,
+    and an eligible one is refused when the clock is more than 30 days past its
+    floor, so a far-future bad push still cannot be walked down and retired.
 
     Args:
         request: Incoming ASGI request (loopback check; not X-Forwarded-For).

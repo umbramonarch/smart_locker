@@ -957,9 +957,22 @@ label's tooltip. Cases that still need the Pi itself (SSH `sudo date -s "<...>"`
 is the real out-of-band path): rows written during a bad window stay in the ledger as
 future-dated entries until real time passes them; every browser on the LAN agreeing with the
 wrong clock; a service restart while the clock is still ahead (the snapshot lives in memory);
-two browsers driving different wrong future clocks; and the narrow post-power-off case where
-`fake-hwclock` restores an hour-stale clock, so the snapshot's baseline under-estimates real
-time and the last hour of rows is only re-protected after the chain retires. If
+two browsers driving different wrong future clocks; and the post-power-off case below.
+`fake-hwclock` restores the clock *saved at shutdown*, so a snapshot taken during a normal
+post-boot catch-up has a baseline behind real time by the whole power-off duration (a weekend
+is about 60 h), which no truthful catch-up can reach. A chain opened within six hours of boot
+— the first browser correcting the stale clock — therefore re-anchors its baseline at any
+applied sync within an hour of the clock (ordinary PC or handset skew) without dropping the
+snapshot, so the first such correction closes the chain and protection resumes at the live
+floor. Until then the LAN floor is still the pre-power-off snapshot, so a rewind that lands
+above it (a phone dated yesterday) is accepted rather than refused; that gap is one ordinary
+correction wide and never refuses a truthful browser. The drain needs that first dashboard
+browser within six hours of boot (an appliance that sits up longer keeps the chain until the
+next restart), and a client that pushes the clock inside the same window and then walks it
+down an hour at a time can still retire the chain early — the exposure is capped at 30 days,
+and closing it for good needs a persisted "last known truthful time", which the process does
+not keep. A chain opened later in the run is never re-anchored, so a wrong future clock cannot
+be walked back and retired while the Pi is still fast. If
 `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
 
@@ -1337,7 +1350,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/users/{user_id}/remove` | Soft-deactivate a user row (public; 409 on last active admin or outstanding borrowed devices) |
 | `POST` | `/api/dashboard/users/{user_id}/reactivate` | Reactivate a soft-deactivated user (public; 409 when an active user holds the same name) |
 | `DELETE` | `/api/dashboard/users/{user_id}` | Permanently delete a user row (also `POST /api/dashboard/users/{user_id}/delete`; public). Merges loans and transaction history into `reassign_to_user_id` or an active duplicate name, else returns borrowed devices to the locker and snapshots the name on transaction logs |
-| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public). A non-loopback caller cannot rewind below the audit floor (newest transaction stamped at or before the clock, snapshotted before the last forward jump and retired only by a genuine correction; 403) |
+| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public). A non-loopback caller cannot rewind below the audit floor (newest transaction stamped at or before the clock, snapshotted before the last forward jump and retired only by a genuine correction, or by a one-hour-or-less correction that re-anchors a post-power-off baseline; 403) |
 | `GET` | `/api/events` | SSE stream — card-tap, auth, and session events (kiosk loopback only) |
 
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,
