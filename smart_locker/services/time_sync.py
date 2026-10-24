@@ -27,11 +27,14 @@ Notes: The Pi has no battery-backed RTC and no NTP (isolated LAN), so after
        the time saved at shutdown, a post-power-off catch-up leaves the
        floor's baseline behind real time by the whole outage; a small (<= 1 h)
        correction on a chain opened right after boot re-anchors that baseline
-       (maybe_reanchor_lan_forward_floor) so the chain drains at the next
-       genuine correction instead of lasting until a restart. The re-anchor is
-       refused for a chain opened later (not a catch-up) and for a clock more
-       than LAN_CATCH_UP_MAX_OUTAGE_SECONDS past the baseline, so a far-future
-       bad push cannot be walked down and retired while the appliance is still
+       (maybe_reanchor_lan_forward_floor) so a *later rewind* can retire the
+       chain. Re-anchoring alone does not protect rows written since boot:
+       forward-only and dead-band corrections never retire the chain, so the
+       window documented in docs/adr/0008-dashboard-auth-model.md can outlast
+       the correction that re-anchors it. The re-anchor is refused for a chain
+       opened later (not a catch-up) and for a clock more than
+       LAN_CATCH_UP_MAX_OUTAGE_SECONDS past the baseline, so a far-future bad
+       push cannot be walked down and retired while the appliance is still
        decades fast.
 """
 
@@ -286,8 +289,30 @@ def maybe_reanchor_lan_forward_floor(
     A small correction in either direction — a normal PC-skew push or rewind —
     is two clients agreeing that the clock is within
     ``LAN_REANCHOR_MAX_SKEW_SECONDS`` of right, so it becomes the new baseline
-    and the next genuine correction can retire the chain. The floor is left
+    and a later genuine correction can retire the chain. The floor is left
     alone: rows stamped before the jump stay protected.
+
+    This moves *only* the retirement baseline. The floor — and therefore the
+    rewind bound — is still the pre-power-off snapshot until a rewind lands at
+    or below the new baseline, and that rewind is what retires the chain. Two
+    consequences follow, both pinned by tests:
+
+    - A rewind that arrives here re-anchors and leaves the chain open, so a
+      later backdate is still measured against the old snapshot.
+    - Forward-only corrections (one fast PC, or a Pi crystal slower than the
+      PCs) and dead-band polls (``synced: False``, which never reach here)
+      never retire the chain at all, so a backdate can arrive before any
+      retirement; with only dead-band polls it does not retire the chain
+      either, and the window lasts until a later rewind or a restart.
+
+    Deliberately *not* done here: raising the floor to the newest row at or
+    before the post-sync clock, or retiring the chain outright. Inside the boot
+    window a bad push is indistinguishable from a genuine catch-up, so a
+    ``+10 d`` push followed by one tap makes the row it mis-stamped the newest
+    row at or before the jumped clock; adopting it refuses every truthful
+    correction afterwards (the permanent pin). The accepted backdate is
+    transient instead: the next truthful poll moves the clock forward again and
+    the live floor re-arms.
 
     The catch-up guard is what keeps this from undoing the anti-ratchet work.
     A chain opened while the appliance had been up for a while was started from

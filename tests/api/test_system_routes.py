@@ -95,6 +95,13 @@ def _truthful_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _epoch_utc(value: datetime) -> float:
+    """Epoch seconds for a stored (naive UTC) or aware UTC timestamp."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc).timestamp()
+    return value.timestamp()
+
+
 def _pretend_just_booted(monkeypatch, uptime_seconds: float = 60.0) -> None:
     """Make ``time.monotonic()`` look boot-relative, as it does on the Pi.
 
@@ -544,7 +551,7 @@ class TestSystemTimeSyncLanBackdatingBound:
     def test_weekend_power_off_catch_up_re_arms_the_live_floor(
         self, lan_client, client, db_session, monkeypatch
     ):
-        """A weekend-long power-off catch-up drains after one normal PC correction, so post-boot rows stay protected.
+        """A weekend power-off catch-up drains once a fast PC is followed by a truthful one.
 
         Review finding `time_sync.py:227`: `fake-hwclock` restores the time
         saved at shutdown, so the catch-up baseline is behind real time by the
@@ -552,6 +559,11 @@ class TestSystemTimeSyncLanBackdatingBound:
         lands far above `baseline + 5 s` and never retires, which leaves the LAN
         floor at the pre-power-off snapshot and lets rows written since boot be
         backdated over until a restart.
+
+        This is the one arrival order that closes that window before a backdate
+        (ADR 0008): the fast PC re-anchors the baseline, then the truthful
+        rewind lands at or below it and retires the chain. Forward-only and
+        dead-band-only polling do not, which the `..._window_...` tests pin.
 
         Sequence: Friday row -> Monday boot (stale) -> truthful catch-up ->
         Monday borrow -> a PC 2 min fast -> a PC 2 min slow -> yesterday-dated
@@ -640,30 +652,224 @@ class TestSystemTimeSyncLanBackdatingBound:
         assert get_lan_forward_floor_epoch() is None
         assert abs(get_time_offset_seconds()) < 180.0
 
-    def test_post_power_off_window_before_a_small_correction_is_a_residual(
-        self, lan_client, client, db_session
+    def test_post_power_off_window_small_rewind_first_then_backdate_is_accepted(
+        self, lan_client, client, db_session, monkeypatch
     ):
-        """Between the catch-up and the first small correction the pre-power-off floor still applies (documented).
+        """Order 1: a slow PC re-anchors, and the *next* rewind (the backdate) is what retires.
 
-        This pins the residual ADR 0008 Consequences describe: while the
-        catch-up chain is open, a rewind that stays above the pre-power-off
-        snapshot is accepted. The exposure is one correction wide, not until
-        restart, because any small skew re-anchors the baseline.
+        Pins the exact behaviour ADR 0008 Consequences describe. A re-anchor
+        moves only the retirement baseline; the LAN floor stays at the
+        pre-power-off snapshot until a rewind lands at or below the new
+        baseline, and that rewind can be the backdate itself. So the
+        yesterday-dated phone is accepted here, and it is its own rewind that
+        retires the chain.
         """
-        _seed_past_transaction(db_session, minutes_ago=60 * 60)
-        stale_ms = int((time.time() - 60 * 3600) * 1000)
-        assert _synced_ok(client, stale_ms)["method"] == "memory_offset"
-        assert _synced_ok(lan_client, _truthful_ms())
-        _seed_jumped_transaction(db_session, "GAP", slot=9)
+        _pretend_just_booted(monkeypatch)
+        friday_floor = self._catch_up_after_a_60h_power_off(
+            lan_client, client, db_session
+        )
 
-        # Above the Friday snapshot but below Monday's borrow: accepted, and
-        # advertised as the residual rather than as protection.
-        allowed = lan_client.post(
+        # A PC 2 min slow: a rewind, re-anchored, chain still open.
+        slow = _synced_ok(lan_client, int((time.time() - 120) * 1000))
+        assert slow["drift_seconds"] < 0
+        assert get_lan_forward_floor_epoch() == friday_floor
+        assert get_lan_forward_anchor_clock() == pytest.approx(
+            time.time() - 120, abs=30
+        )
+
+        # The backdate is accepted, and now lands below the re-anchored
+        # baseline, so it also retires the chain.
+        backdate = lan_client.post(
             "/api/system/time-sync",
             json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
         )
-        assert allowed.status_code == 200
-        assert allowed.json()["synced"] is True
+        assert backdate.status_code == 200
+        assert backdate.json()["synced"] is True
+        assert get_time_offset_seconds() == pytest.approx(-24 * 3600.0, abs=120.0)
+        assert get_lan_forward_floor_epoch() is None
+
+    def test_post_power_off_window_forward_only_polls_then_backdate_is_accepted(
+        self, lan_client, client, db_session, monkeypatch
+    ):
+        """Order 2: forward-only corrections never retire the chain, so the backdate is accepted.
+
+        One fast PC, or a Pi whose crystal runs slow against the PCs, produces
+        only forward corrections. Each one re-anchors, none of them rewinds, so
+        the chain stays open until the service restarts and the backdate is
+        accepted. This is the arrival order the residual is really about.
+        """
+        _pretend_just_booted(monkeypatch)
+        friday_floor = self._catch_up_after_a_60h_power_off(
+            lan_client, client, db_session
+        )
+
+        cursor = int((time.time() + 120) * 1000)
+        for _ in range(3):
+            forward = _synced_ok(lan_client, cursor)
+            assert forward["drift_seconds"] > 5.0
+            assert get_lan_forward_floor_epoch() == friday_floor
+            # Re-anchored on every poll: the baseline follows the new clock.
+            assert get_lan_forward_anchor_clock() == pytest.approx(
+                cursor / 1000.0, abs=2.0
+            )
+            # 10 min of browser time between polls, as if the Pi clock lagged.
+            cursor += 10 * 60 * 1000
+        assert get_lan_forward_floor_epoch() == friday_floor
+
+        backdate = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert backdate.status_code == 200
+        assert backdate.json()["synced"] is True
+        assert get_time_offset_seconds() == pytest.approx(-24 * 3600.0, abs=3 * 3600.0)
+
+    def test_post_power_off_window_truthful_only_polls_then_backdate_is_accepted(
+        self, lan_client, client, db_session, monkeypatch
+    ):
+        """Order 3: dead-band polls are no-ops, so the backdate is accepted and the chain stays open.
+
+        A site whose only dashboards are truthful never re-anchors at all: once
+        the catch-up is applied, every later poll is inside the ±5 s dead band,
+        which returns ``synced: false`` before the baseline code runs. The
+        backdate then neither re-anchors nor retires the chain, so absent a
+        later rewind at or below the baseline the window lasts until the
+        service restarts.
+        """
+        _pretend_just_booted(monkeypatch)
+        friday_floor = self._catch_up_after_a_60h_power_off(
+            lan_client, client, db_session
+        )
+        anchor = get_lan_forward_anchor_clock()
+        assert anchor is not None
+
+        for _ in range(3):
+            dead_band = lan_client.post(
+                "/api/system/time-sync", json={"epoch_ms": _truthful_ms()}
+            )
+            assert dead_band.status_code == 200
+            assert dead_band.json()["synced"] is False
+            assert dead_band.json()["method"] == "none"
+            assert get_lan_forward_anchor_clock() == anchor
+            assert get_lan_forward_floor_epoch() == friday_floor
+
+        backdate = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert backdate.status_code == 200
+        assert backdate.json()["synced"] is True
+        assert get_time_offset_seconds() == pytest.approx(-24 * 3600.0, abs=120.0)
+        # Still open: the stale baseline is far below the backdated clock, so
+        # even that rewind did not retire it.
+        assert get_lan_forward_floor_epoch() == friday_floor
+
+        # A second, deeper backdate (2 days) is accepted too: still above the
+        # pre-power-off snapshot.
+        deeper = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 48 * 3600) * 1000)},
+        )
+        assert deeper.status_code == 200
+        assert deeper.json()["synced"] is True
+        assert get_time_offset_seconds() == pytest.approx(-48 * 3600.0, abs=120.0)
+
+    def test_post_power_off_window_fast_then_truthful_refuses_the_backdate(
+        self, lan_client, client, db_session, monkeypatch
+    ):
+        """Order 4: a fast PC followed by a truthful one retires the chain, so the backdate is 403.
+
+        The only arrival order that closes the window before the backdate: the
+        truthful correction lands at or below the re-anchored baseline.
+        """
+        _pretend_just_booted(monkeypatch)
+        self._catch_up_after_a_60h_power_off(lan_client, client, db_session)
+
+        assert _synced_ok(lan_client, int((time.time() + 120) * 1000))
+        assert get_lan_forward_floor_epoch() is not None
+        truthful = _synced_ok(lan_client, _truthful_ms())
+        assert truthful["drift_seconds"] == pytest.approx(-120.0, abs=15.0)
+        assert get_lan_forward_floor_epoch() is None
+
+        refused = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert refused.status_code == 403
+        assert "newest protected transaction" in refused.json()["detail"]
+        assert abs(get_time_offset_seconds()) < 5.0
+
+    def test_boot_window_bad_push_is_never_adopted_as_the_live_floor(
+        self, lan_client, client, db_session, monkeypatch
+    ):
+        """A bad push inside the boot window must not become the floor, which is why no poll raises it.
+
+        Review finding at time_sync.py:321 suggests raising the floor to
+        `max(floor, newest row at or before post_sync + 5)` or retiring the
+        chain on an eligible re-anchor, and counting a dead-band poll as
+        confirmation. On this boot path that is unsafe: a +10 day push is
+        indistinguishable from a genuine catch-up, so the bad browser's own
+        next poll carries `post_sync = +10 d`, and the newest row at or before
+        it is the row its tap mis-stamped. Adopting that as the floor (or
+        retiring, which reads the same live floor) refuses every truthful
+        correction afterwards — the permanent pin the earlier review rounds
+        closed. The accepted backdate is transient instead: the next truthful
+        poll moves the clock forward and the live floor re-arms.
+        """
+        _pretend_just_booted(monkeypatch)
+        _seed_past_transaction(db_session)
+        assert _synced_ok(client, int((time.time() - 60 * 3600) * 1000))[
+            "method"
+        ] == "memory_offset"
+
+        bad_ms = int((time.time() + 10 * 86400) * 1000)
+        assert _synced_ok(lan_client, bad_ms)
+        poison = _seed_jumped_transaction(db_session, "POISON", slot=8)
+        assert poison.timestamp > datetime.now(timezone.utc) + timedelta(days=9)
+
+        # The bad browser's own next poll: inside the dead band, so it is a
+        # no-op today. `post_sync` here is the jumped +10 d clock.
+        repeat = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": bad_ms + 3_000}
+        )
+        assert repeat.status_code == 200
+        assert repeat.json()["synced"] is False
+        assert get_lan_forward_floor_epoch() != _epoch_utc(poison.timestamp)
+
+        # This is the floor the rejected rule would have adopted here.
+        proposed = TransactionRepository.get_newest_timestamp(
+            db_session, not_after=time.time() + 10 * 86400 + 8
+        )
+        assert proposed is not None
+        assert _epoch_utc(proposed) == _epoch_utc(poison.timestamp)
+        assert time.time() < _epoch_utc(proposed) - 5, (
+            "a raised floor would have refused a truthful browser"
+        )
+
+        # A truthful correction still recovers, and the poison row is not the floor.
+        recovered = _synced_ok(lan_client, _truthful_ms())
+        assert recovered["drift_seconds"] < 0
+        assert abs(get_time_offset_seconds()) < 5.0
+        assert get_lan_forward_floor_epoch() != _epoch_utc(poison.timestamp)
+
+    @staticmethod
+    def _catch_up_after_a_60h_power_off(lan_client, client, db_session) -> float:
+        """Seed a Friday row, boot 60 h stale, catch up truthfully, then borrow Monday.
+
+        Returns:
+            float: The pre-power-off snapshot the catch-up left as the LAN floor.
+        """
+        _seed_past_transaction(db_session, minutes_ago=60 * 60)
+        assert _synced_ok(client, int((time.time() - 60 * 3600) * 1000))[
+            "method"
+        ] == "memory_offset"
+        assert _synced_ok(lan_client, _truthful_ms())
+        friday_floor = get_lan_forward_floor_epoch()
+        assert friday_floor is not None
+        # A kiosk borrow stamped since boot, i.e. *after* the Friday snapshot.
+        monday_txn = _seed_jumped_transaction(db_session, "MONDAY", slot=9)
+        assert monday_txn.timestamp > datetime.now(timezone.utc) - timedelta(minutes=5)
+        return friday_floor
 
     def test_post_power_off_forward_jump_never_blocks_a_truthful_sync(
         self, lan_client, client, db_session
@@ -672,9 +878,9 @@ class TestSystemTimeSyncLanBackdatingBound:
 
         After a power-off `fake-hwclock` restores the clock saved at shutdown, so
         the first *truthful* jump is forward. The snapshot taken then is
-        anchored to the stale clock and lingers until a small correction
-        re-anchors it (ADR 0008 residual), but it must never refuse a truthful
-        browser.
+        anchored to the stale clock, and it only retires once a rewind lands at
+        or below the re-anchored baseline (ADR 0008 residual); it must never
+        refuse a truthful browser.
         """
         _seed_past_transaction(db_session)
 

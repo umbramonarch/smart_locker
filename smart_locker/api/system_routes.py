@@ -315,11 +315,16 @@ def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
     is therefore retired only when ``should_retire_lan_forward_floor`` says the
     clock is no longer ahead of an unjumped clock.
 
-    Every other applied sync may still nudge the baseline forward (see
-    ``maybe_reanchor_lan_forward_floor``). That is what drains the normal
-    post-power-off chain: its baseline is behind real time by the whole outage,
-    so without a small PC-skew correction to re-anchor it the snapshot would
-    stay open — and the LAN floor with it — until the service restarts.
+    Every other applied sync may still nudge the *baseline* forward (see
+    ``maybe_reanchor_lan_forward_floor``). That baseline is only what a
+    correction is judged against: the LAN floor, and with it the rewind bound,
+    stays at the pre-power-off snapshot until a rewind lands at or below the
+    re-anchored baseline and retires the chain. So the post-power-off window is
+    not closed by the first correction — a rewind that re-anchors leaves it
+    open, and forward-only or dead-band polls never close it at all. Deliberately
+    no poll raises the floor or retires the chain on its own: inside the boot
+    window a bad push looks exactly like a catch-up, and adopting the row it
+    mis-stamped would refuse every truthful correction afterwards.
 
     Args:
         epoch_ms: Client-supplied epoch in milliseconds.
@@ -381,15 +386,19 @@ def time_sync(
     correction — one that lands back at the clock the appliance would show had
     it never been jumped — so a partial rewind (2099 -> 2098) keeps the guard
     armed and a tap written in that window cannot become the next floor. A
-    snapshot taken during a normal post-power-off catch-up is the exception
-    that needs help draining: ``fake-hwclock`` restores the shutdown time, so
-    its baseline is behind real time by the whole outage. On a chain opened
-    within six hours of boot, any applied sync within one hour in either
-    direction (ordinary PC/handset skew) re-anchors that baseline at the
-    post-sync clock without dropping the floor, so the chain closes at the next
-    genuine correction. A chain opened later in the run is never re-anchored,
-    and an eligible one is refused when the clock is more than 30 days past its
-    floor, so a far-future bad push still cannot be walked down and retired.
+    snapshot taken during a normal post-power-off catch-up is the exception:
+    ``fake-hwclock`` restores the shutdown time, so its baseline is behind real
+    time by the whole outage. On a chain opened within six hours of boot, an
+    applied sync within one hour in either direction (ordinary PC/handset skew)
+    re-anchors that baseline without dropping the floor, and a later rewind at
+    or below the new baseline retires the chain. Until such a rewind arrives the
+    LAN floor is still the pre-power-off snapshot, so a rewind above it (a phone
+    dated yesterday) is accepted; forward-only corrections and dead-band polls
+    never retire the chain before that backdate, and on a site whose only polls
+    are in the dead band the backdate does not retire it either. A chain opened
+    later in the run is never re-anchored, and an eligible one is refused when
+    the clock is more than 30 days past its floor, so a far-future bad push
+    still cannot be walked down and retired.
 
     Args:
         request: Incoming ASGI request (loopback check; not X-Forwarded-For).
