@@ -265,8 +265,8 @@ used — this trips people up because most of them are only ever invoked *indire
 | `wheelhouse/` | Where those downloaded `.whl` files sit | Read automatically by `install.sh`/`update.sh` — you never touch it directly |
 | `system-packages/` | Holds the `python3-pyscard` `.deb` (auto-filled by `build-wheelhouse.sh`, see Step 0b) | Read automatically by `install.sh` if offline; installed via plain `apt` if online |
 | `systemd/smart-locker.service` | Defines the backend as a systemd service (auto-restart, boot-start) | Installed by `install.sh`; started manually the first time — Section 5 |
-| `install/sudoers-smart-locker` | Grants the app account passwordless sudo for *only* restarting its own service, running updates, and `systemctl poweroff` | Installed by `apply-sudoers.sh`; powers **Software Update** and **Shut down** — Section 9 |
-| `install/apply-sudoers.sh` | Renders the sudoers template to `/etc/sudoers.d/smart-locker` after `visudo -cf` | Called by `install.sh` and `update.sh`; SSH once on an existing Pi if Shut down 500s |
+| `install/sudoers-smart-locker` | Grants the app account passwordless sudo for *only* restarting its own service, running updates, `systemctl poweroff`, and `/usr/bin/date -u -s @[0-9]*` (browser clock sync) | Installed by `apply-sudoers.sh`; powers **Software Update**, **Shut down**, and automatic offline clock sync — Section 9 |
+| `install/apply-sudoers.sh` | Renders the sudoers template to `/etc/sudoers.d/smart-locker` after `visudo -cf` | Called by `install.sh` and `update.sh`; SSH once on an existing Pi if Shut down or clock sync lacks the rule |
 | `install/update.sh` | Applies gitignored locker-updates/ from USB (backup + health-check + auto-rollback) | Runs later, whenever you ship an update — Section 9 |
 | `kiosk/start-kiosk.sh` | Launches Chromium fullscreen once the backend is up | Installed by `install.sh`; runs automatically at every graphical login — Section 5 |
 | `kiosk/smart-locker-kiosk.desktop` | The autostart entry that triggers `start-kiosk.sh` | Installed by `install.sh` into the app user's autostart folder |
@@ -931,7 +931,74 @@ cursor and scroll. Tap the dashboard clock **5× within 8 s** to open all regist
 `SMART_LOCKER_ASSET_LABEL` plus a live search filter over PM number, device, user, and
 type), and NFC unbind / arm-bind / owner edit
 in the client. Tag binds still complete at the kiosk: tap the sticker on the
-locker reader. If `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
+locker reader. Opening `/dashboard` from any PC or phone also automatically synchronizes
+the offline, RTC-less Pi's clock (`POST /api/system/time-sync` on load, every 15 minutes,
+and on tab focus; drifts beyond ±5 s run `sudo -n /usr/bin/date -u -s @<epoch>` or update
+the in-memory clock offset) and re-fetches calibration badges when the date changes. If
+`sudo date` fails once (the sudoers drop-in is applied later, or the call times out), the
+in-memory offset covers Python but every later sync keeps retrying the OS clock until it
+succeeds, so no restart is needed after running `apply-sudoers.sh`. The endpoint is public
+but bounded: a LAN browser cannot rewind the clock below the **audit floor** — the newest
+transaction stamped at or before the clock as it stands, snapshotted before the last
+forward jump (403; after a power-off the Pi clock is behind, so a normal correction runs
+forward). Rows stamped *later than the clock* are, by definition, leftovers from an earlier
+bad push, so they are never used as the floor; and the snapshot is only dropped by a
+*genuine* correction, defined as a sync that lands back at the clock the Pi would show had it
+never been jumped (measured from the pre-jump clock plus elapsed monotonic time). That second
+half matters: a partial rewind such as 2099 → 2098 is a legal sync with a negative drift, but
+the Pi is still decades fast, so the snapshot has to stay armed or a tap stamped in the
+leftover window poisons the next floor. Together they make the rule non-ratcheting: one bad
+push (a phone set to 2099, or a PC a few minutes fast) is undone by the next truthful
+dashboard poll, and the same wrong browser may push and be corrected again and again without
+ever pinning the appliance. Real history stays protected, so a rewind below it is still
+refused. A refused sync changes nothing and is reported in the browser console and the header
+label's tooltip. Cases that still need the Pi itself (SSH `sudo date -s "<...>"`, or `curl` to
+`/api/system/time-sync`, which is loopback — the kiosk UI never posts to this endpoint, so SSH
+is the real out-of-band path): rows written during a bad window stay in the ledger as
+future-dated entries until real time passes them; every browser on the LAN agreeing with the
+wrong clock; a service restart while the clock is still ahead (the snapshot lives in memory);
+two browsers driving different wrong future clocks; and the post-power-off case below. Two
+recovery steps cover the post-power-off window: once a dashboard poll has put the clock back at
+real time, `sudo systemctl restart smart-locker` clears the stale chain and restores the live
+audit floor (see below), and `sudo date -s "<...>"` still sets the clock directly over SSH.
+`fake-hwclock` restores the clock *saved at shutdown*, so a snapshot taken during a normal
+post-boot catch-up has a baseline behind real time by the whole power-off duration (a weekend
+is about 60 h), which no truthful catch-up can reach. A chain opened within six hours of boot
+— the first browser correcting the stale clock — moves that *baseline* forward on any applied
+sync within an hour of the clock (ordinary PC or handset skew); the floor itself is untouched.
+So the window closes only when a rewind lands at or below the re-anchored baseline, and until
+that happens the LAN floor is still the pre-power-off snapshot: a rewind above it (a phone
+dated yesterday) is accepted instead of refused. By arrival order, with a 60 h stale boot and a
+borrow since boot: a PC two minutes slow re-anchors and stays open, and the backdate's own
+rewind then retires the chain (200); forward-only corrections — one fast PC, or a Pi crystal
+slower than the PCs — re-anchor on every poll and never retire, and the backdate then lands
+below the baseline and retires it (200); truthful polls inside the ±5 s dead band are no-ops
+that never re-anchor, and the backdate does not retire the chain either (200); only "a fast PC
+and then a truthful PC" retires the chain before the backdate (403). That gap is not one
+correction wide: forward-only and dead-band-only polling never close it before a backdate, and
+a dead-band-only site keeps it open until a later rewind — the same exposure as before
+re-anchoring existed, now stated instead of implied. It
+never refuses a truthful browser. The code deliberately does not raise the floor to the newest
+row at or before the jumped clock, nor retire on those polls: inside the boot window a `+10 d`
+push looks exactly like a catch-up, and one borrow in that window would make the mis-stamped
+row the newest row at or before the jumped clock, so raising the floor (or retiring, which
+reads the same live floor) would then refuse every truthful correction — the permanent pin. The
+same reasoning rules out remembering the pre-rewind clock as the next cutoff, which an earlier
+review suggested: a `+10 min` push is inside the plausible band, so the row *it* mis-stamped
+would become the next snapshot floor and a legitimate PC five minutes slow would be refused.
+A backdate that *is* accepted is **not** transient either. The clock does come back on the next
+truthful poll, but that poll is a forward jump, and its snapshot cutoff is the backdated clock,
+so every row written since boot is dropped from the floor again and a second backdate is
+accepted. The backdate / truthful poll loop repeats, and post-boot rows stay backdatable until
+the service restarts **while the clock is back at real time** — a fresh process has no chain, so
+the floor is read at the real clock and the next backdate is refused. Past six hours of uptime
+that new chain cannot be re-anchored at all, so no arrival order drains it. Closing the window
+for good needs a persisted, trustworthy "last known truthful time", which the process does not
+keep. A
+chain opened later in the run is never re-anchored, and an eligible one is refused when the
+clock is more than 30 days past its floor, so a wrong future clock cannot be walked back and
+retired while the Pi is still fast. If
+`SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
 
 **Download Excel:** the admin panel can generate a Devices / Transactions / Users snapshot
@@ -1308,6 +1375,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/users/{user_id}/remove` | Soft-deactivate a user row (public; 409 on last active admin or outstanding borrowed devices) |
 | `POST` | `/api/dashboard/users/{user_id}/reactivate` | Reactivate a soft-deactivated user (public; 409 when an active user holds the same name) |
 | `DELETE` | `/api/dashboard/users/{user_id}` | Permanently delete a user row (also `POST /api/dashboard/users/{user_id}/delete`; public). Merges loans and transaction history into `reassign_to_user_id` or an active duplicate name, else returns borrowed devices to the locker and snapshots the name on transaction logs |
+| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public). A non-loopback caller cannot rewind below the audit floor (newest transaction stamped at or before the clock, snapshotted before the last forward jump and retired only by a genuine correction landing at or below the chain baseline; a post-power-off chain's baseline moves on a one-hour-or-less correction but the floor does not; 403) |
 | `GET` | `/api/events` | SSE stream — card-tap, auth, and session events (kiosk loopback only) |
 
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,

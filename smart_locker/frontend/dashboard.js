@@ -35,6 +35,8 @@ let inventoryQuery = '';
 
 /** How often to poll Inventory and Locker (milliseconds). */
 const REFRESH_MS = 30_000;
+/** How often to push the browser clock to the offline Pi (milliseconds). */
+const TIME_SYNC_MS = 15 * 60 * 1000;
 /** How often to poll the kiosk Display snapshot. */
 const DISPLAY_MS = 2_000;
 /** Debounce for Inventory search so each keystroke is not a full tbody rebuild. */
@@ -273,6 +275,79 @@ async function fetchDisplay() {
     if (screenEl) screenEl.textContent = data.label || data.screen || '—';
     if (userEl) userEl.textContent = data.occupied ? 'In use' : 'Idle';
   } catch (_) { /* keep last snapshot */ }
+}
+
+
+/**
+ * Render a FastAPI error body as one short human-readable line.
+ *
+ * A handler-raised HTTPException sends `detail` as a string (403, 503), but a
+ * request-validation failure sends it as a list of objects, so interpolating
+ * `detail` directly would print `[object Object]`. Flatten either shape, and
+ * ignore anything else.
+ * @param {any} body - Parsed JSON response body (may be null/undefined).
+ * @param {number} status - HTTP status, used as the last-resort label.
+ * @returns {string} A message suitable for the console and the tooltip.
+ */
+function clockSyncErrorText(body, status) {
+  const detail = body && body.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        const msg = item && item.msg;
+        if (typeof msg !== 'string' || !msg) return '';
+        const loc = Array.isArray(item.loc) ? item.loc.filter((p) => p !== 'body').join('.') : '';
+        return loc ? loc + ': ' + msg : msg;
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join('; ');
+  }
+  return 'HTTP ' + status;
+}
+
+
+/**
+ * Synchronize the offline Raspberry Pi appliance clock with the browser's
+ * current epoch timestamp. If the server reports that a clock drift (> 5s)
+ * was corrected (`synced: true`), immediately re-fetch the dashboard tables
+ * so calibration badges and countdowns reflect the updated date. A refused
+ * sync (403 when the target predates recorded history, 503 when the
+ * transaction log is unreadable) leaves the appliance clock untouched, so it
+ * is surfaced instead of dropped: an operator looking at a stale date needs
+ * to know why it stopped moving.
+ */
+async function syncServerClock() {
+  const stampEl = document.getElementById('last-updated');
+  try {
+    const res = await fetch('/api/system/time-sync', {
+      method: 'POST',
+      headers: dashboardJsonHeaders(),
+      body: JSON.stringify({ epoch_ms: Date.now(), iso: new Date().toISOString() }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      const reason = clockSyncErrorText(err, res.status);
+      console.warn('Clock sync refused:', reason);
+      if (stampEl) stampEl.title = 'Clock sync refused — ' + reason;
+      return;
+    }
+    if (stampEl) stampEl.title = '';
+    const data = await res.json().catch(() => ({}));
+    if (data && data.synced) {
+      lastInventoryStamp = '';
+      lastDevicesStamp = '';
+      if (tablesInFlight) {
+        try { await tablesInFlight; } catch (_) { /* ignore */ }
+      }
+      await fetchTables();
+      const overlay = document.getElementById('admin-overlay');
+      if (overlay && !overlay.hidden) {
+        await fetchAdminTables();
+      }
+    }
+  } catch (_) { /* network or offline error — ignore */ }
 }
 
 
@@ -1600,10 +1675,13 @@ document.addEventListener('DOMContentLoaded', () => {
   setInterval(tickClock, 1000);
   setInterval(fetchTables, REFRESH_MS);
   setInterval(fetchDisplay, DISPLAY_MS);
+  syncServerClock();
+  setInterval(syncServerClock, TIME_SYNC_MS);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       fetchTables();
       fetchDisplay();
+      syncServerClock();
     }
   });
 });

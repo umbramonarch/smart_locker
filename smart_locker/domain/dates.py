@@ -1,12 +1,55 @@
 # =============================================================================
 # File: smart_locker/domain/dates.py
-# Description: Pure date parsing helpers for catalog cells and calibration values.
+# Description: Pure date helpers — sheet-cell date parsing, calibration due
+#              date normalisation, and the process-wide UTC clock hook.
 # Project: smart_locker
 # Notes: Domain layer. No imports from database, sync, services, or api.
+#        The clock hook lets lower layers (database SQLAlchemy row defaults)
+#        read the browser-synced clock registered by services.time_sync
+#        without database ever importing services.
 # =============================================================================
 
-from datetime import date, datetime
+from collections.abc import Callable
+from datetime import date, datetime, timezone
 from typing import Any
+
+# --- Process-wide UTC clock hook -------------------------------------------
+# None = plain system clock. services.time_sync installs its offset-corrected
+# now_utc() here at import time so the database layer follows the synced time.
+_utc_clock: Callable[[], datetime] | None = None
+
+
+def set_utc_clock(clock: Callable[[], datetime] | None) -> None:
+    """Install or clear the process-wide UTC clock provider.
+
+    ``services.time_sync`` registers its synced ``now_utc()`` here so the
+    database layer (which must not import services) reads the browser-synced
+    clock through :func:`utc_now`. Passing ``None`` restores the plain
+    system clock.
+
+    Args:
+        clock: Zero-argument callable returning a timezone-aware UTC
+            datetime, or None to fall back to ``datetime.now(timezone.utc)``.
+    """
+    global _utc_clock
+    _utc_clock = clock
+
+
+def utc_now() -> datetime:
+    """Return the current UTC time as a timezone-aware datetime.
+
+    Uses the installed clock provider when one is registered (the
+    browser-synced clock), otherwise the plain system clock.
+
+    Returns:
+        datetime: Current UTC time, timezone-aware.
+    """
+    if _utc_clock is not None:
+        return _utc_clock()
+    return datetime.now(timezone.utc)
+
+
+# --- Sheet date parsing ------------------------------------------------------
 
 _SHEET_DATE_FORMATS = ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y")
 

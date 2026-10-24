@@ -41,6 +41,25 @@ class TapRequest(BaseModel):
     )
 
 
+class TimeSyncRequest(BaseModel):
+    """Request body for POST /api/system/time-sync (browser clock sync)."""
+
+    epoch_ms: int = Field(
+        ...,
+        ge=1_735_689_600_000,
+        le=4_102_444_800_000,
+        description=(
+            "Client wall-clock in milliseconds since the Unix epoch "
+            "(sanity window 2025-01-01T00:00:00Z .. 2100-01-01T00:00:00Z)."
+        ),
+    )
+    iso: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional client ISO-8601 timestamp (diagnostics only).",
+    )
+
+
 class RegisterRequest(BaseModel):
     """Request body for the self-registration endpoint.
 

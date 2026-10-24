@@ -6,7 +6,7 @@ Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_repositories.py -v
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import event
 
@@ -148,6 +148,58 @@ class TestDeviceRepositoryQueries:
             assert len(borrower_names) == 15
             assert 1 <= len(statements) <= 2
 
+
+
+class TestTransactionRepositoryNewestTimestamp:
+    """get_newest_timestamp backs the clock-sync audit floor, including its cutoff."""
+
+    def test_returns_newest_row_without_cutoff(self, db_session):
+        user = _user(db_session, "Borrower")
+        device = _device(db_session, "PM-001")
+        for year in (2026, 2099):
+            txn = TransactionRepository.log_borrow(
+                db_session, user.id, device.id
+            )
+            txn.timestamp = datetime(year, 6, 1)
+        db_session.flush()
+
+        newest = TransactionRepository.get_newest_timestamp(db_session)
+        assert newest is not None
+        assert newest.year == 2099
+
+    def test_not_after_cutoff_ignores_future_stamped_rows(self, db_session):
+        """A row stamped after the cutoff (a previous bad clock jump) is skipped."""
+        user = _user(db_session, "Borrower")
+        device = _device(db_session, "PM-001")
+        for year in (2026, 2099):
+            txn = TransactionRepository.log_borrow(
+                db_session, user.id, device.id
+            )
+            txn.timestamp = datetime(year, 6, 1)
+        db_session.flush()
+
+        cutoff = datetime(2026, 7, 1, tzinfo=timezone.utc).timestamp()
+        newest = TransactionRepository.get_newest_timestamp(
+            db_session, not_after=cutoff
+        )
+        assert newest is not None
+        assert newest.year == 2026
+
+    def test_returns_none_when_no_row_qualifies(self, db_session):
+        user = _user(db_session, "Borrower")
+        device = _device(db_session, "PM-001")
+        txn = TransactionRepository.log_borrow(db_session, user.id, device.id)
+        txn.timestamp = datetime(2099, 6, 1)
+        db_session.flush()
+
+        cutoff = datetime(2026, 7, 1, tzinfo=timezone.utc).timestamp()
+        assert (
+            TransactionRepository.get_newest_timestamp(db_session, not_after=cutoff)
+            is None
+        )
+
+    def test_returns_none_for_an_empty_log(self, db_session):
+        assert TransactionRepository.get_newest_timestamp(db_session) is None
 
 
 class TestTransactionRepositoryRecent:

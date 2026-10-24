@@ -1129,6 +1129,41 @@ class TransactionRepository:
         )
         return list(session.execute(stmt).scalars().all())
 
+    @staticmethod
+    def get_newest_timestamp(
+        session: Session, not_after: float | None = None
+    ) -> datetime | None:
+        """Return the timestamp of the newest transaction, or None.
+
+        Used as the backdating floor for LAN clock synchronization: the OS
+        clock must never be moved earlier than the newest recorded activity,
+        otherwise overdue calibration badges and new transaction timestamps
+        would be rewritten against a clock that predates the audit trail.
+
+        Args:
+            session: Active database session.
+            not_after: Optional cutoff in epoch seconds. Rows stamped later
+                than the cutoff are ignored. The clock-sync floor passes the
+                current effective clock here, because a row stamped in the
+                future of the clock was mis-stamped by a previous bad clock
+                jump and must never become the floor (it would otherwise pin
+                the appliance in the future after the first correction).
+
+        Returns:
+            The newest ``TransactionLog.timestamp`` at or before the cutoff,
+            or None when no row qualifies. SQLite returns it naive (UTC);
+            callers must attach a timezone before comparing with epoch
+            seconds.
+        """
+        stmt = select(TransactionLog.timestamp)
+        if not_after is not None:
+            stmt = stmt.where(
+                TransactionLog.timestamp
+                <= datetime.fromtimestamp(not_after, tz=timezone.utc)
+            )
+        stmt = stmt.order_by(TransactionLog.timestamp.desc()).limit(1)
+        return session.execute(stmt).scalars().first()
+
 
 class RegistrantRepository:
     """Data access layer for Registrant entities.

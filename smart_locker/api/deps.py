@@ -37,8 +37,10 @@ from smart_locker.services.calibration import calibration_fields
 # dashboard at the documented bare "/dashboard" URL.
 _FRONTEND_DIR = BASE_DIR / "smart_locker" / "frontend"
 
-# Process start time, used for the /api/health uptime field.
-_START_TIME = time.time()
+# Process start on the monotonic clock, immune to the wall-clock jumps the
+# browser clock sync (sudo date) applies — /api/health uses this for
+# uptime_seconds.
+_START_MONOTONIC = time.monotonic()
 
 # Labels for GET /api/dashboard/display. Unknown ids are title-cased.
 _KIOSK_SCREEN_LABELS = {

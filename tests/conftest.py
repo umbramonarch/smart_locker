@@ -61,6 +61,16 @@ def _isolate_last_sync(tmp_path, monkeypatch):
     location_writeback._pending_cleared_pms.clear()
 
 
+@pytest.fixture(autouse=True)
+def _reset_time_sync():
+    """Reset the in-memory clock offset before and after every test."""
+    from smart_locker.services.time_sync import reset_time_offset
+
+    reset_time_offset()
+    yield
+    reset_time_offset()
+
+
 @pytest.fixture()
 def db_session():
     """Provide an in-memory SQLite session for testing."""

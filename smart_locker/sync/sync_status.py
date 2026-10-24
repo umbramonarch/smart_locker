@@ -20,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from smart_locker.services.time_sync import now_utc
+
 if TYPE_CHECKING:
     from smart_locker.sync.source_import import ImportResult
 
@@ -45,8 +47,8 @@ _last = _LastSync()
 
 
 def _utcnow() -> datetime:
-    """Return the current UTC time (patched in tests)."""
-    return datetime.now(timezone.utc)
+    """Return the current UTC time from the synced clock (patched in tests)."""
+    return now_utc()
 
 
 def _now_iso() -> str:
