@@ -665,7 +665,7 @@ def dashboard_reactivate_user(
     return {
         "ok": True,
         "id": user_id,
-        "reactivated": True,
+        "reactivated": changed,
         "is_active": True,
     }
 

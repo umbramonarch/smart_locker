@@ -669,7 +669,12 @@ class TestUserReactivate:
         # Calling again when already active is an idempotent 200.
         again = client.post(f"/api/dashboard/users/{test_user.id}/reactivate")
         assert again.status_code == 200
-        assert again.json()["is_active"] is True
+        assert again.json() == {
+            "ok": True,
+            "id": test_user.id,
+            "reactivated": False,
+            "is_active": True,
+        }
 
     def test_reactivate_missing_user_404(self, client):
         assert client.post("/api/dashboard/users/9999/reactivate").status_code == 404

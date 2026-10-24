@@ -490,8 +490,13 @@ class TestDeleteUserPermanently:
     def test_delete_explicit_reassign_to_user_id(self, db_session, scheduled):
         old_user = _user(db_session, "Old Typo")
         target = _user(db_session, "Real Person")
+        bystander = _user(db_session, "Bystander")
         device = _borrow(db_session, old_user, pm="PM-704")
         TransactionRepository.log_borrow(db_session, old_user.id, device.id)
+        other_dev = _borrow(db_session, bystander, pm="PM-704B")
+        tx_perf = TransactionRepository.log_borrow(
+            db_session, bystander.id, other_dev.id, performed_by_id=old_user.id
+        )
         db_session.commit()
 
         outcome = UserService.delete_user_permanently(
@@ -507,6 +512,13 @@ class TestDeleteUserPermanently:
         history = TransactionRepository.get_device_history(db_session, device.id)
         assert history[0].user_id == target.id
         assert history[0].user_name_snapshot == "Real Person"
+        # Admin actions performed by the deleted user are cleared to NULL,
+        # never credited to the reassignment target person.
+        perf_history = TransactionRepository.get_device_history(
+            db_session, other_dev.id
+        )
+        assert perf_history[0].id == tx_perf.id
+        assert perf_history[0].performed_by_id is None
 
     def test_delete_reassign_to_self_raises_invalid_target(self, db_session):
         user = _user(db_session, "Self User")

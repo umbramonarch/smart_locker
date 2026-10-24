@@ -557,6 +557,9 @@ class UserService:
 
         if target_user is not None:
             for device in devices:
+                # Admin merge/reassignment intentionally skips max_borrows()
+                # (matching owner_edit.set_owner) so duplicate cleanup is
+                # never blocked by the kiosk self-borrow limit.
                 device.current_borrower_id = target_user.id
                 affected_devices.append(
                     {

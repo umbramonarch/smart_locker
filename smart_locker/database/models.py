@@ -110,7 +110,7 @@ class User(Base):
 
     # Relationships
     borrowed_devices: Mapped[list["Device"]] = relationship(
-        back_populates="current_borrower", passive_deletes=True
+        back_populates="current_borrower"
     )
     transactions: Mapped[list["TransactionLog"]] = relationship(
         back_populates="user",
@@ -189,7 +189,7 @@ class Device(Base):
         Enum(DeviceStatus), nullable=False, default=DeviceStatus.AVAILABLE
     )
     current_borrower_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        Integer, ForeignKey("users.id"), nullable=True
     )
 
     created_at: Mapped[datetime] = mapped_column(

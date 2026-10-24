@@ -843,7 +843,12 @@ class TransactionRepository:
     def reassign_user_transactions(
         session: Session, from_user_id: int, to_user: User
     ) -> None:
-        """Bulk-reassign all transaction log references from one user to another.
+        """Bulk-reassign borrower transaction log references to another user.
+
+        Updates ``TransactionLog.user_id`` and ``user_name_snapshot`` to
+        ``to_user`` and clears ``TransactionLog.performed_by_id`` to ``None``
+        so historical admin actions performed by the deleted user are never
+        credited to a different person (Plan 07 Step 2.2 items 3–4).
 
         Args:
             session: Active database session.
@@ -861,7 +866,7 @@ class TransactionRepository:
         session.execute(
             update(TransactionLog)
             .where(TransactionLog.performed_by_id == from_user_id)
-            .values(performed_by_id=to_user.id)
+            .values(performed_by_id=None)
         )
         session.flush()
 
