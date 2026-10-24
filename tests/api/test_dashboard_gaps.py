@@ -58,18 +58,29 @@ class TestDashboardTransactionsPopulated:
         newest = rows[0]
         assert newest["transaction_type"] == "return"
         assert newest["user_name"] == "Test User"
+        assert newest["pm_number"] == "PM-002"
         assert newest["device_name"] == "Drone"
         assert newest["performed_by"] == "Admin User"
         assert newest["notes"] == "admin returned on behalf"
         oldest = rows[-1]
         assert oldest["transaction_type"] == "borrow"
+        assert oldest["pm_number"] == "PM-001"
         assert oldest["performed_by"] == ""
         for row in rows:
             assert set(row) == {
-                "timestamp", "user_name", "device_name",
+                "timestamp", "user_name", "pm_number", "device_name",
                 "transaction_type", "performed_by", "notes",
             }
             assert isinstance(row["timestamp"], str)
+
+        # Verify query parameter ?limit= restricts returned rows.
+        limited = client.get("/api/dashboard/transactions?limit=2")
+        assert limited.status_code == 200
+        assert len(limited.json()) == 2
+        assert [r["timestamp"] for r in limited.json()] == [
+            "2026-01-06 08:15:00",
+            "2026-01-05 17:30:00",
+        ]
 
 
 class TestDashboardOwnerGaps:

@@ -487,3 +487,116 @@ class TestDeleteRegisteredDevice:
         """Deleting a device id that does not exist raises DeviceNotFound."""
         with pytest.raises(DeviceNotFound):
             DeviceRegistrationService.delete_registered_device(db_session, 99999)
+
+    def test_set_owner_on_non_locker_pm_discards_queued_pending_clear(
+        self, db_session, tmp_path, monkeypatch, scheduled
+    ):
+        """Direct owner write on a non-locker PM drops any stale _pending_cleared_pms entry."""
+        from smart_locker.services.owner_edit import set_owner
+        from smart_locker.sync import location_writeback as wb_module
+
+        missing_path = tmp_path / "missing.xlsx"
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(missing_path)
+        )
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.clear()
+        device = self._make_device(db_session)
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+        assert pm_match_key("PM-DEL") in wb_module._pending_cleared_pms
+
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-DEL", "Deletable Scope", "Locker"],
+        ])
+        res = set_owner(db_session, path, "PM-DEL", "Field Engineer")
+        assert res.locker is False
+        assert res.owner == "Field Engineer"
+        assert pm_match_key("PM-DEL") not in wb_module._pending_cleared_pms
+
+        # Running write_location afterward preserves 'Field Engineer'.
+        wb_module.write_location(db_session, path)
+        ws = load_workbook(path).active
+        assert ws.cell(row=2, column=3).value == "Field Engineer"
+
+    def test_write_location_value_discards_pending_clear_under_writer_lock(
+        self, db_session, tmp_path, monkeypatch, scheduled
+    ):
+        """write_location_value drops a queued deleted-device clear on success
+        while still holding _excel_writer_lock, so a scheduled write-back that
+        was waiting on the lock cannot replay the stale borrower name over
+        the owner just set."""
+        from smart_locker.sync import location_writeback as wb_module
+
+        missing_path = tmp_path / "missing.xlsx"
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(missing_path)
+        )
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.clear()
+        device = self._make_device(db_session)
+        borrower = UserRepository.create(
+            db_session,
+            display_name="Offsite Borrower",
+            uid_hmac="hmac-offsite",
+            encrypted_card_uid="enc-offsite",
+            role="user",
+        )
+        DeviceRepository.borrow(db_session, device, borrower.id)
+        db_session.commit()
+
+        # Deleted while borrowed with the share down: the queued clear targets
+        # the borrower's name.
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+        assert scheduled == [True]
+        assert (
+            wb_module._pending_cleared_pms[pm_match_key("PM-DEL")]
+            == "Offsite Borrower"
+        )
+
+        # Share back online; a direct write sets the new owner.
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-DEL", "Deletable Scope", "Locker"],
+        ])
+        res = wb_module.write_location_value(path, "PM-DEL", "Field Engineer")
+        assert res.error is None
+        # The stale queued clear is already gone — no discard_pending_cleared_pm
+        # call needed because the discard happened under the writer lock.
+        assert pm_match_key("PM-DEL") not in wb_module._pending_cleared_pms
+
+        # A scheduled write-back running afterwards cannot overwrite the owner.
+        wb_module.write_location(db_session, path)
+        ws = load_workbook(path).active
+        assert ws.cell(row=2, column=3).value == "Field Engineer"
+
+    def test_write_location_value_keeps_pending_clear_when_pm_not_in_workbook(
+        self, db_session, tmp_path, monkeypatch, scheduled
+    ):
+        """A skipped direct write (PM row absent) keeps the queued clear so a
+        later retry still applies the deleted device's holder."""
+        from smart_locker.sync import location_writeback as wb_module
+
+        missing_path = tmp_path / "missing.xlsx"
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(missing_path)
+        )
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.clear()
+        device = self._make_device(db_session)
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+        assert pm_match_key("PM-DEL") in wb_module._pending_cleared_pms
+
+        # A workbook that does not carry the PM row: the direct write skips.
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-OTHER", "Other Scope", "Locker"],
+        ])
+        res = wb_module.write_location_value(path, "PM-DEL", "Field Engineer")
+        assert res.error is None
+        assert res.skipped == 1
+        assert res.written == 0
+        assert res.unchanged == 0
+        # Skipped writes keep the queued clear queued.
+        assert pm_match_key("PM-DEL") in wb_module._pending_cleared_pms

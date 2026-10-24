@@ -19,7 +19,7 @@ Colleagues need to identify the exact locker unit after a work-card login. An ea
 
 ## Decision
 
-We pick **option 2** because the reader is already in the path, stickers share the HMAC lookup, and Excel barcode is unused leftover (not imported). Auto-intent: after login, a sticker tap borrows if available and returns if the session user holds it. A borrowed sticker can be returned from idle without a work card. Available tags do not borrow from idle. Public JSON may expose `has_tag: bool`, never the digest.
+We pick **option 2** because the reader is already in the path, stickers share the HMAC lookup, and Excel barcode is unused leftover (not imported). Auto-intent: after login, a sticker tap borrows if available; a borrowed unit is returned by the first tap of any session user (the original borrower is credited on the log and `performed_by` records the tapping user), and the next tap borrows it under the logged-in user. A borrowed sticker can be returned from idle without a work card. Available tags do not borrow from idle. Public JSON may expose `has_tag: bool`, never the digest.
 
 ## Consequences
 

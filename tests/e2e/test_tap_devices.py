@@ -196,7 +196,7 @@ def test_idle_tap_on_borrowed_tag_returns_unattended(e2e):
 
 
 def test_tap_on_other_users_device_requests_handover_then_transfer(e2e):
-    """User B taps a tag held by A: handover SSE, then POST transfer succeeds."""
+    """User B taps a tag held by A: 1st tap returns A's loan, 2nd tap borrows for B."""
     h = e2e()
     user_a = add_user(h, CARD_A, display_name="User A")
     user_b = add_user(h, CARD_B, display_name="User B")
@@ -209,38 +209,47 @@ def test_tap_on_other_users_device_requests_handover_then_transfer(e2e):
     _login(h, CARD_B)
     h.tap(TAG_HANDOVER)
 
-    payload = h.wait_event("handover_requested")
-    assert payload["device_id"] == device_id
-    assert payload["device_name"] == "Analyzer"
-    assert payload["current_holder_id"] == user_a
-    assert payload["current_holder_name"] == "User A"
-    assert payload["user_id"] == user_b
-    assert payload["user_name"] == "User B"
-    assert payload["calibration_state"] is None
-    assert payload["calibration_warning"] is None
+    first = h.wait_event("device_action")
+    assert first["success"] is True
+    assert first["action"] == "return"
+    assert first["message"] == "Analyzer returned."
+    assert first["device_id"] == device_id
+    assert first["device_name"] == "Analyzer"
+    assert first["pm_number"] == "PM-9005"
+    assert first["locker_slot"] == 25
+    assert first["borrowed_count"] == 0
+    assert first["max_borrows"] == 15
+    h.assert_no_event("handover_requested", within=0.3)
 
-    # The kiosk confirms the handover via the transfer endpoint (B's session).
-    resp = h.client.post(f"/api/devices/{device_id}/transfer")
-    assert resp.status_code == 200
-    assert resp.json() == {
-        "success": True,
-        "message": "Analyzer transferred to you.",
-        "calibration_state": None,
-        "calibration_warning": None,
-    }
+    device = get_device(h, device_id)
+    assert device.status == DeviceStatus.AVAILABLE
+    assert device.current_borrower_id is None
+
+    # Second tap of the same tag while B's session is still open borrows it for B.
+    h.tap(TAG_HANDOVER)
+    second = h.wait_event("device_action")
+    assert second["success"] is True
+    assert second["action"] == "borrow"
+    assert second["message"] == "Analyzer borrowed."
+    assert second["device_id"] == device_id
+    assert second["device_name"] == "Analyzer"
+    assert second["pm_number"] == "PM-9005"
+    assert second["locker_slot"] == 25
+    assert second["borrowed_count"] == 1
+    assert second["max_borrows"] == 15
 
     device = get_device(h, device_id)
     assert device.status == DeviceStatus.BORROWED
     assert device.current_borrower_id == user_b
 
-    # One return row for A and one borrow row for B preserve the audit trail.
+    # One return row for A (performed by B) and one borrow row for B preserve the audit trail.
     txns = _device_txns(h, device_id)
     assert len(txns) == 2
     by_type = {t["type"]: t for t in txns}
     assert by_type[TransactionType.RETURN]["user_id"] == user_a
-    assert by_type[TransactionType.RETURN]["notes"] == "transferred to User B"
+    assert by_type[TransactionType.RETURN]["performed_by_id"] == user_b
     assert by_type[TransactionType.BORROW]["user_id"] == user_b
-    assert by_type[TransactionType.BORROW]["notes"] == "transferred from User A"
+    assert by_type[TransactionType.BORROW]["performed_by_id"] is None
 
 
 def test_admin_overlay_suppresses_device_auto_intent(e2e):
@@ -393,7 +402,7 @@ def test_rapid_multi_device_tag_borrows_emit_full_overlay_payloads(e2e):
 
 
 def test_handover_prompt_emitted_for_overdue_device(e2e):
-    """B taps A's overdue unit: handover prompt carries calibration warning."""
+    """B taps A's overdue unit: 1st tap returns it, 2nd tap borrows with calibration warning."""
     from datetime import date, timedelta
 
     h = e2e()
@@ -409,20 +418,30 @@ def test_handover_prompt_emitted_for_overdue_device(e2e):
     _login(h, CARD_B)
     h.tap(TAG_HANDOVER_CAL)
 
-    payload = h.wait_event("handover_requested")
+    first = h.wait_event("device_action")
+    assert first["success"] is True
+    assert first["action"] == "return"
+    assert first["message"] == "Overdue Meter returned."
+    assert first["device_id"] == device_id
+    assert first["device_name"] == "Overdue Meter"
+    h.assert_no_event("handover_requested", within=0.3)
+
+    # Second tap borrows the now-available overdue device with calibration warning.
+    h.tap(TAG_HANDOVER_CAL)
+    second = h.wait_event("device_action")
     expected_warn = f"Warning: Calibration is overdue by 1 day(s) (due {due.isoformat()})."
-    assert payload["device_id"] == device_id
-    assert payload["device_name"] == "Overdue Meter"
-    assert payload["current_holder_id"] == user_a
-    assert payload["user_id"] == user_b
-    assert payload["calibration_state"] == "overdue"
-    assert payload["calibration_warning"] == expected_warn
+    assert second["success"] is True
+    assert second["action"] == "borrow"
+    assert second["device_id"] == device_id
+    assert second["device_name"] == "Overdue Meter"
+    assert second["calibration_state"] == "overdue"
+    assert second["calibration_warning"] == expected_warn
 
     assert h.client.get("/api/session").json()["active"] is True
 
 
 def test_handover_prompt_suppressed_at_borrow_limit(e2e):
-    """Receiver already at max_borrows(): refused device_action, no prompt."""
+    """User B at max_borrows(): 1st tap returns A's unit, 2nd tap refuses borrow at limit."""
     from config.settings import max_borrows
 
     limit = max_borrows()
@@ -444,21 +463,35 @@ def test_handover_prompt_suppressed_at_borrow_limit(e2e):
     _login(h, CARD_B)
     h.tap(TAG_HANDOVER_LIMIT)
 
+    # 1st tap returns User A's unit to the locker even though User B is at max_borrows().
+    first = h.wait_event("device_action")
+    assert first["success"] is True
+    assert first["action"] == "return"
+    assert first["message"] == "Handover Target returned."
+    assert first["device_id"] == device_id
+    assert first["borrowed_count"] == limit
+    h.assert_no_event("handover_requested", within=0.3)
+
+    # 2nd tap attempts to borrow the now-available unit for User B and is refused at limit.
+    h.tap(TAG_HANDOVER_LIMIT)
     payload = h.wait_event("device_action")
     assert payload["success"] is False
     assert payload["action"] == "refused"
     assert payload["message"] == (
-        f"Could not transfer Handover Target: "
+        f"Could not borrow Handover Target: "
         f"borrow limit reached ({limit}/{limit})."
     )
     assert payload["device_id"] == device_id
-    h.assert_no_event("handover_requested", within=1.0)
 
-    # The refused handover changed nothing: A still holds the unit.
+    # The unit remains AVAILABLE in the locker with only the return transaction logged.
     device = get_device(h, device_id)
-    assert device.status == DeviceStatus.BORROWED
-    assert device.current_borrower_id == user_a
-    assert _device_txns(h, device_id) == []
+    assert device.status == DeviceStatus.AVAILABLE
+    assert device.current_borrower_id is None
+    txns = _device_txns(h, device_id)
+    assert len(txns) == 1
+    assert txns[0]["type"] == TransactionType.RETURN
+    assert txns[0]["user_id"] == user_a
+    assert txns[0]["performed_by_id"] == user_b
     assert h.client.get("/api/session").json()["active"] is True
 
 

@@ -189,7 +189,7 @@ def in_locker_token() -> str:
 def calibration_warn_days() -> int:
     """Days before the calibration date that the due-soon badge appears.
 
-    On the due date and after, borrow and handover emit a calibration warning
+    On the due date and after, borrow and transfer emit a calibration warning
     regardless of this window. Read on each call so tests can setenv.
 
     Returns:

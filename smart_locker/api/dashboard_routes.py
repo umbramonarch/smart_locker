@@ -499,26 +499,33 @@ def dashboard_unbind_tag(
 
 
 @router.get("/api/dashboard/transactions")
-def dashboard_transactions(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def dashboard_transactions(
+    db: Session = Depends(get_db),
+    limit: int = Query(default=500, ge=1, le=1000),
+) -> list[dict[str, Any]]:
     """Transaction history for the network dashboard (public).
 
-    Returns the most recent 500 borrow/return transactions in reverse
+    Returns the most recent borrow/return transactions in reverse
     chronological order.
 
     Args:
         db: Active database session (injected by ``get_db``).
+        limit: Maximum number of transactions to return (1-1000,
+            default 500).
 
     Returns:
         list[dict]: One dict per transaction with timestamp, user, device,
-                    type, performed-by (for admin returns), and notes.
+                    PM number, type, performed-by (for admin returns), and
+                    notes.
     """
-    transactions = TransactionRepository.get_recent_with_relations(db, limit=500)
+    transactions = TransactionRepository.get_recent_with_relations(db, limit=limit)
 
     result = []
     for t in transactions:
         result.append({
             "timestamp": t.timestamp.strftime("%Y-%m-%d %H:%M:%S") if t.timestamp else None,
             "user_name": t.user.display_name if t.user else (t.user_name_snapshot or ""),
+            "pm_number": t.device.pm_number if t.device else (t.device_pm_snapshot or ""),
             "device_name": t.device.name if t.device else (t.device_name_snapshot or ""),
             "transaction_type": t.transaction_type.value,
             "performed_by": t.performed_by.display_name if t.performed_by else "",

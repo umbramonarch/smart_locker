@@ -225,19 +225,26 @@
 
       <section class="admin-section">
         <h3 class="admin-section-title">Transaction History</h3>
+        <div class="admin-tx-toolbar">
+          <input type="search" id="admin-tx-search" class="search-input admin-tx-search" placeholder="Filter by PM number, device, user, or type…" autocomplete="off" />
+          <span id="admin-tx-count" class="admin-tx-count"></span>
+        </div>
         <div class="table-wrap">
           <table class="data-table" id="admin-tx-table">
             <thead>
               <tr>
                 <th>Time</th>
                 <th>User</th>
+                <th id="col-tx-asset-label">PM Number</th>
                 <th>Device</th>
                 <th>Type</th>
                 <th>Performed by</th>
                 <th>Notes</th>
               </tr>
             </thead>
-            <tbody id="admin-tx-tbody"></tbody>
+            <tbody id="admin-tx-tbody">
+              <tr><td colspan="7" class="empty">No transactions yet</td></tr>
+            </tbody>
           </table>
         </div>
       </section>

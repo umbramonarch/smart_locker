@@ -15,6 +15,8 @@ from pathlib import Path
 
 from smart_locker.auth.session_manager import SessionManager, UserSession
 from smart_locker.auth.tap_router import bind_uid_to_device, handle_insert
+from smart_locker.database.engine import get_session_factory
+from smart_locker.database.models import Device, TransactionType
 from smart_locker.database.repositories import (
     DeviceRepository,
     TransactionRepository,
@@ -369,18 +371,16 @@ def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> No
     assert "Confirm Borrow (Calibration Warning)" in open_detail_block
     assert "cal-warn" in open_detail_block
 
-    open_handover_block = app_js.split("function openHandover(")[1].split(
-        "function closeHandover(", 1
+    show_borrow_block = app_js.split("function showBorrowOverlay(")[1].split(
+        "function dismissSlotOverlay(", 1
     )[0]
-    assert "data.calibration_warning" in open_handover_block
-
-    accept_handover_block = app_js.split("async function acceptHandover(")[1].split(
-        "/* =", 1
-    )[0]
-    assert "result.calibration_warning" in accept_handover_block
+    assert "data.calibration_warning" in show_borrow_block
+    assert "handover_requested" not in app_js
+    assert "function openHandover(" not in app_js
 
     assert ".cal-row-overdue" in style_css
     assert ".cal-row-due" in style_css
+    assert "#overlay-handover" not in style_css
 
 
 def test_kiosk_frontend_prominent_borrow_confirmation_overlay_contract() -> None:
@@ -450,3 +450,300 @@ def test_kiosk_frontend_prominent_borrow_confirmation_overlay_contract() -> None
         "function ", 1
     )[0]
     assert "PERF.lite ? 200 : 710" in dismiss_slot_block
+
+    # Plan 09: handover overlay removed from index.html; slot overlay hint
+    # prompts a logged-in user that a second tap borrows under their name.
+    assert 'id="overlay-handover"' not in index_html
+    assert "Tap device tag again to borrow under your name" in slot_overlay_block
+
+
+def test_return_device_allow_other_borrower_records_performed_by(
+    db_session,
+) -> None:
+    """LockerService.return_device refuses non-admin colleague returns by default
+    but allows them with allow_other_borrower=True, crediting the original borrower."""
+    user_a = _create_user(db_session, "Original Holder")
+    user_b = _create_user(db_session, "Colleague Returner")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_a = SessionManager().start_session(user_a)
+    assert LockerService.borrow_device(db_session, sess_a, dev.id).success is True
+
+    sess_b = SessionManager().start_session(user_b)
+    ok_default, msg_default = LockerService.return_device(
+        db_session, sess_b, dev.id
+    )
+    assert ok_default is False
+    assert "Only the current borrower or an admin" in msg_default
+
+    ok_allowed, msg_allowed = LockerService.return_device(
+        db_session, sess_b, dev.id, allow_other_borrower=True
+    )
+    assert ok_allowed is True
+    assert msg_allowed == f"{dev.name} returned."
+
+    txns = TransactionRepository.get_device_history(db_session, dev.id)
+    assert len(txns) == 2
+    assert txns[0].user_id == user_a.id
+    assert txns[0].performed_by_id == user_b.id
+
+
+def _delete_device_concurrently(device_id: int) -> None:
+    """Simulate a dashboard thread deleting device ``device_id`` while a tap waits.
+
+    Uses a second Session on the shared engine so the deletion commits
+    outside the tap session's identity map, exactly like USER_STATE_LOCK
+    concurrency in production (tap_router loads the Device before the lock).
+    """
+    other = get_session_factory()()
+    try:
+        assert DeviceRepository.delete_device(other, device_id) is not None
+        other.commit()
+    finally:
+        other.close()
+
+
+def _hook_delete_before_service(monkeypatch, method: str, device_id: int) -> None:
+    """Commit a concurrent dashboard deletion just before LockerService.<method>.
+
+    ``handle_insert`` runs ``classify_uid`` first, so by the time the hooked
+    LockerService method runs, the Device is already loaded into the tap
+    session's identity map. Deleting via a second session right there
+    reproduces the flagged interleaving: the dashboard delete commits after
+    the tag lookup and before the service re-reads under USER_STATE_LOCK.
+    """
+    original = getattr(LockerService, method)
+
+    def hooked(db_session, *args, **kwargs):
+        _delete_device_concurrently(device_id)
+        return original(db_session, *args, **kwargs)
+
+    monkeypatch.setattr(LockerService, method, staticmethod(hooked))
+
+
+def test_idle_tap_of_concurrently_deleted_tag_emits_failed_device_action(
+    db_session, hmac_key, monkeypatch
+) -> None:
+    """Idle borrowed-tag tap survives a concurrent dashboard deletion.
+
+    The device row is deleted after classify_uid loads it into the tap
+    session and before return_unattended re-reads under the lock. The tap
+    must still return a failed device_action result (never an
+    ObjectDeletedError from the expired ORM instance), or the NFC bridge
+    drops the tap and the kiosk shows nothing at all.
+    """
+    holder = _create_user(db_session, "Idle Tag Holder")
+    dev = _create_device(db_session, 1)
+    tag_uid = "04A2B3C4D5"
+    bind_uid_to_device(db_session, dev, tag_uid, hmac_key)
+    DeviceRepository.borrow(db_session, dev, holder.id)
+    db_session.commit()
+
+    _hook_delete_before_service(monkeypatch, "return_unattended", dev.id)
+
+    result = handle_insert(
+        db_session, tag_uid, hmac_key, SessionManager(timeout_seconds=120)
+    )
+
+    assert result.event == "device_action"
+    assert result.payload["success"] is False
+    assert result.payload["action"] == "return"
+    assert result.payload["device_id"] == dev.id
+    assert result.payload["device_name"] == dev.name
+    assert result.payload["pm_number"] == dev.pm_number
+    assert result.payload["locker_slot"] == dev.locker_slot
+    assert result.cli_message == f"Could not return {dev.name}."
+
+
+def test_logged_in_tap_of_concurrently_deleted_tag_emits_failed_device_action(
+    db_session, hmac_key, monkeypatch
+) -> None:
+    """Logged-in two-step Return tap survives a concurrent dashboard deletion.
+
+    The first tap of the two-step flow must report the failed return (and
+    keep the session open for the next tap) instead of crashing while it
+    builds the device_action payload from the expired ORM instance.
+    """
+    holder = _create_user(db_session, "Deleted Tag Holder")
+    colleague = _create_user(db_session, "Deleted Tag Colleague")
+    dev = _create_device(db_session, 1)
+    tag_uid = "04A2B3C4D6"
+    bind_uid_to_device(db_session, dev, tag_uid, hmac_key)
+    DeviceRepository.borrow(db_session, dev, holder.id)
+    db_session.commit()
+
+    session_mgr = SessionManager(timeout_seconds=120)
+    session_mgr.start_session(colleague)
+    _hook_delete_before_service(monkeypatch, "return_device", dev.id)
+
+    result = handle_insert(db_session, tag_uid, hmac_key, session_mgr)
+
+    assert result.event == "device_action"
+    assert result.payload["success"] is False
+    assert result.payload["action"] == "return"
+    assert result.payload["message"] == "Device not found."
+    assert result.payload["device_id"] == dev.id
+    assert result.payload["device_name"] == dev.name
+    assert result.payload["pm_number"] == dev.pm_number
+    assert result.payload["locker_slot"] == dev.locker_slot
+    assert result.payload["borrowed_count"] == 0
+    assert result.payload["max_borrows"] == 15
+
+
+def test_logged_in_borrow_tap_of_concurrently_deleted_tag_is_refused(
+    db_session, hmac_key, monkeypatch
+) -> None:
+    """Logged-in tap on a deleted available tag is refused, not a crash.
+
+    The AVAILABLE branch of _auto_intent builds its device_action payload
+    after borrow_device returns the generic not-found refusal; the payload
+    must still carry the pre-delete device scalars.
+    """
+    colleague = _create_user(db_session, "Borrow Tap Colleague")
+    dev = _create_device(db_session, 1)
+    tag_uid = "04A2B3C4D7"
+    bind_uid_to_device(db_session, dev, tag_uid, hmac_key)
+    db_session.commit()
+
+    session_mgr = SessionManager(timeout_seconds=120)
+    session_mgr.start_session(colleague)
+    _hook_delete_before_service(monkeypatch, "borrow_device", dev.id)
+
+    result = handle_insert(db_session, tag_uid, hmac_key, session_mgr)
+
+    assert result.event == "device_action"
+    assert result.payload["success"] is False
+    assert result.payload["action"] == "refused"
+    assert result.payload["device_id"] == dev.id
+    assert result.payload["device_name"] == dev.name
+    assert result.payload["pm_number"] == dev.pm_number
+    assert result.payload["locker_slot"] == dev.locker_slot
+    assert result.cli_message == f"Could not borrow {dev.name}."
+
+
+def test_return_after_concurrent_device_delete_is_treated_as_not_found(
+    db_session,
+) -> None:
+    """A device deleted while a tap waited on USER_STATE_LOCK is re-read and
+    reported as not found instead of returning a stale identity-map row."""
+    user_a = _create_user(db_session, "Original Holder")
+    colleague = _create_user(db_session, "Colleague Returner")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_a = SessionManager().start_session(user_a)
+    assert LockerService.borrow_device(db_session, sess_a, dev.id).success is True
+
+    # The tap router loaded the device before LockerService took the lock, so
+    # find_by_id alone would replay the stale identity-map instance.
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev.id)
+
+    sess_b = SessionManager().start_session(colleague)
+    ok, message = LockerService.return_device(
+        db_session, sess_b, dev.id, allow_other_borrower=True
+    )
+    assert ok is False
+    assert message == "Device not found."
+
+
+def test_return_after_concurrent_owner_edit_credits_current_borrower(
+    db_session,
+) -> None:
+    """A dashboard owner edit committed while a tap waited on the lock is
+    visible: the RETURN log credits the fresh current borrower, not the
+    borrower recorded in the tap session's stale identity-map row."""
+    user_a = _create_user(db_session, "Vacationing Holder")
+    user_b = _create_user(db_session, "Relief Holder")
+    colleague = _create_user(db_session, "Colleague Returner")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_a = SessionManager().start_session(user_a)
+    assert LockerService.borrow_device(db_session, sess_a, dev.id).success is True
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    # A dashboard thread reassigns the device to user_b and commits while
+    # the tap is waiting on USER_STATE_LOCK.
+    other = get_session_factory()()
+    try:
+        DeviceRepository.borrow(other, other.get(Device, dev.id), user_b.id)
+        other.commit()
+    finally:
+        other.close()
+
+    sess_b = SessionManager().start_session(colleague)
+    ok, message = LockerService.return_device(
+        db_session, sess_b, dev.id, allow_other_borrower=True
+    )
+    assert ok is True
+    assert message == f"{dev.name} returned."
+
+    txns = TransactionRepository.get_device_history(db_session, dev.id)
+    returns = [t for t in txns if t.transaction_type == TransactionType.RETURN]
+    borrows = [t for t in txns if t.transaction_type == TransactionType.BORROW]
+    assert len(returns) == 1
+    assert returns[0].user_id == user_b.id
+    assert returns[0].performed_by_id == colleague.id
+    assert len(borrows) == 1
+    assert borrows[0].user_id == user_a.id
+
+
+def test_borrow_after_concurrent_device_delete_is_refused(db_session) -> None:
+    """Borrowing a device deleted while the tap waited on the lock is
+    refused with the generic not-found outcome, never a stale loan."""
+    user = _create_user(db_session, "Would-be Borrower")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess = SessionManager().start_session(user)
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev.id)
+
+    outcome = LockerService.borrow_device(db_session, sess, dev.id)
+    assert not outcome
+    assert outcome.reason == ""
+    assert outcome.device is None
+
+
+def test_unattended_return_after_concurrent_device_delete_returns_false(
+    db_session,
+) -> None:
+    """An idle unattended return of a concurrently deleted device fails
+    cleanly instead of flushing against a deleted row."""
+    user = _create_user(db_session, "Idle Holder")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess = SessionManager().start_session(user)
+    assert LockerService.borrow_device(db_session, sess, dev.id).success is True
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev.id)
+
+    assert LockerService.return_unattended(db_session, dev.id) is False
+
+
+def test_transfer_after_concurrent_device_delete_is_refused(db_session) -> None:
+    """The direct transfer API endpoint also treats a concurrently deleted
+    device as not found instead of transferring a stale identity-map row."""
+    holder = _create_user(db_session, "Transfer Holder")
+    receiver = _create_user(db_session, "Transfer Receiver")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_holder = SessionManager().start_session(holder)
+    assert LockerService.borrow_device(db_session, sess_holder, dev.id).success is True
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev.id)
+
+    sess_receiver = SessionManager().start_session(receiver)
+    outcome = LockerService.transfer_device(db_session, sess_receiver, dev.id)
+    assert not outcome
+    assert outcome.reason == ""
+    assert outcome.device is None
+

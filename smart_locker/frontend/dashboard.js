@@ -60,6 +60,8 @@ let ownerEditPm = '';
 let usersData = [];
 /** Cached transaction rows for the 5-tap overlay. */
 let txData = [];
+/** Transaction History search string (case-insensitive substring). */
+let txQuery = '';
 
 const adminTaps = [];
 const ADMIN_TAP_COUNT = 5;
@@ -90,13 +92,14 @@ let slotInFlight = false;
 
 
 /**
- * Apply the site join-key label to Inventory and Locker column headers.
+ * Apply the site join-key label to Inventory, Locker, and Transaction
+ * History column headers.
  * @param {string} label - Display noun from GET /api/config.
  */
 function applyAssetLabel(label) {
   const text = (label || '').trim();
   if (!text) return;
-  ['col-asset-label', 'col-inventory-asset-label'].forEach(id => {
+  ['col-asset-label', 'col-inventory-asset-label', 'col-tx-asset-label'].forEach(id => {
     const th = document.getElementById(id);
     if (th) th.textContent = text;
   });
@@ -899,19 +902,7 @@ function renderAdminOverlay() {
     }).join('');
   }
 
-  const txBody = document.getElementById('admin-tx-tbody');
-  if (txBody) {
-    txBody.innerHTML = txData.map(t => `
-      <tr>
-        <td>${esc(t.timestamp)}</td>
-        <td>${esc(t.user_name)}</td>
-        <td>${esc(t.device_name)}</td>
-        <td>${esc(t.transaction_type)}</td>
-        <td>${esc(t.performed_by)}</td>
-        <td>${esc(t.notes)}</td>
-      </tr>
-    `).join('');
-  }
+  renderAdminTransactions();
 
   const tagsBody = document.getElementById('admin-tags-tbody');
   if (!tagsBody) return;
@@ -942,6 +933,47 @@ function renderAdminOverlay() {
       </tr>
     `;
   }).join('');
+}
+
+
+/**
+ * Render the Transaction History table in the 5-tap overlay, applying the
+ * live search filter (#admin-tx-search) and refreshing the row-count label.
+ * Called from renderAdminOverlay() after each data refresh and directly from
+ * the search input handler so typing does not rebuild the whole overlay or
+ * drop input focus.
+ */
+function renderAdminTransactions() {
+  const txBody = document.getElementById('admin-tx-tbody');
+  if (!txBody) return;
+  const q = (txQuery || '').trim().toLowerCase();
+  const rows = q
+    ? txData.filter(t => [
+        t.pm_number, t.device_name, t.user_name, t.performed_by,
+        t.transaction_type, t.notes, t.timestamp,
+      ].some(v => v != null && String(v).toLowerCase().includes(q)))
+    : txData;
+  const count = document.getElementById('admin-tx-count');
+  if (count) {
+    count.textContent = q
+      ? `Showing ${rows.length} of ${txData.length}`
+      : `${txData.length} transactions`;
+  }
+  if (!rows.length) {
+    txBody.innerHTML = `<tr><td colspan="7" class="empty">${q ? 'No matching transactions' : 'No transactions yet'}</td></tr>`;
+    return;
+  }
+  txBody.innerHTML = rows.map(t => `
+      <tr>
+        <td>${esc(t.timestamp)}</td>
+        <td>${esc(t.user_name)}</td>
+        <td class="pm-cell">${esc(t.pm_number || '—')}</td>
+        <td>${esc(t.device_name || '—')}</td>
+        <td><span class="badge status-badge ${t.transaction_type === 'borrow' ? 'borrowed' : 'available'}">${esc(t.transaction_type)}</span></td>
+        <td>${esc(t.performed_by || '—')}</td>
+        <td>${esc(t.notes || '')}</td>
+      </tr>
+    `).join('');
 }
 
 
@@ -1399,6 +1431,14 @@ function initEvents() {
       inventoryQuery = search.value;
       clearTimeout(inventorySearchTimer);
       inventorySearchTimer = setTimeout(renderInventory, SEARCH_DEBOUNCE_MS);
+    });
+  }
+
+  const txSearch = document.getElementById('admin-tx-search');
+  if (txSearch) {
+    txSearch.addEventListener('input', () => {
+      txQuery = txSearch.value;
+      renderAdminTransactions();
     });
   }
 

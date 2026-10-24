@@ -147,7 +147,7 @@ def borrow_block_reason(
 ) -> str | None:
     """Compatibility shim for legacy calibration borrow checks (always None).
 
-    Calibration due or overdue no longer refuses a borrow or handover; warnings
+    Calibration due or overdue no longer refuses a borrow or transfer; warnings
     are emitted via ``calibration_warning_message`` instead.
 
     Args:

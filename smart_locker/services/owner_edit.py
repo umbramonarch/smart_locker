@@ -29,6 +29,7 @@ from smart_locker.database.repositories import (
 from smart_locker.services.calibration import calibration_fields
 from smart_locker.services.locker_service import USER_STATE_LOCK
 from smart_locker.sync.location_writeback import (
+    discard_pending_cleared_pm,
     schedule_write_location,
     write_location_value,
 )
@@ -315,6 +316,12 @@ def set_owner(
         )
     if written.skipped and written.written == 0 and written.unchanged == 0:
         raise UnknownPm(f"{pm} is not in the catalog Excel.")
+
+    # write_location_value already dropped any queued deleted-device clear
+    # for this PM under the writer lock on success; repeat it here as a
+    # no-op safety net so the stale clear can never overwrite the new owner
+    # on a later scheduled write-back.
+    discard_pending_cleared_pm(pm)
 
     logger.info("Dashboard owner: %s → %s.", pm, name)
     return OwnerEditResult(pm_number=pm, owner=name, locker=False)

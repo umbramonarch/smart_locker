@@ -1,10 +1,12 @@
 """
 File: tap_router.py
 Description: Classify an NFC UID as a work card, device tag, or unknown, and
-             apply idle login / logout / auto-intent borrow-return. Idle
-             borrowed tags return without a work card. Shared by the web NFC
-             bridge and the CLI event loop. Never includes the raw UID in
-             results or log lines.
+             apply idle login / logout / two-step auto-intent: any logged-in
+             tap on a borrowed device tag returns it (the original borrower
+             is credited) and the next tap borrows the now-available device.
+             Idle borrowed tags return without a work card. Shared by the
+             web NFC bridge and the CLI event loop. Never includes the raw
+             UID in results or log lines.
 Project: smart_locker/auth
 Notes: Never includes the raw UID in results or log lines.
 """
@@ -20,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from config.settings import max_borrows
 from smart_locker.auth.session_manager import SessionManager
-from smart_locker.database.models import Device, DeviceStatus, User, UserRole
+from smart_locker.database.models import Device, DeviceStatus, User
 from smart_locker.database.repositories import DeviceRepository, UserRepository
 from smart_locker.security.hashing import compute_uid_hmac
 from smart_locker.services.locker_service import LockerService
@@ -156,8 +158,36 @@ def handle_insert(
     )
 
 
+@dataclass(frozen=True)
+class _TapDeviceView:
+    """Scalar device fields captured before a LockerService call.
+
+    ``classify_uid`` loads the Device into the tap session before
+    ``USER_STATE_LOCK`` is taken, and a concurrent dashboard deletion (or
+    any future re-read) can change that ORM instance's state underneath the
+    tap. Capturing the SSE payload scalars up front means ``_device_action``
+    never touches the ORM object after the service call, so the tap always
+    produces a result even when the row was deleted mid-tap.
+    """
+
+    id: int
+    name: str
+    pm_number: str
+    locker_slot: int | None
+
+
+def _tap_view(device: Device) -> _TapDeviceView:
+    """Snapshot the device fields the SSE payload needs."""
+    return _TapDeviceView(
+        id=device.id,
+        name=device.name,
+        pm_number=device.pm_number,
+        locker_slot=device.locker_slot,
+    )
+
+
 def _device_action(
-    device: Device,
+    device: Device | _TapDeviceView,
     *,
     success: bool,
     action: str,
@@ -167,7 +197,11 @@ def _device_action(
     calibration_state: str | None = None,
     calibration_warning: str | None = None,
 ) -> TapResult:
-    """SSE ``device_action`` payload. Includes ``locker_slot`` for the slot overlay."""
+    """SSE ``device_action`` payload. Includes ``locker_slot`` for the slot overlay.
+
+    ``device`` is the ORM row or a ``_TapDeviceView`` snapshot taken before
+    the LockerService call — only the four scalar fields above are read.
+    """
     payload: dict[str, Any] = {
         "success": success,
         "action": action,
@@ -232,11 +266,15 @@ def _handle_idle(
     if kind == TapKind.DEVICE_TAG and device is not None:
         logger.info("Device tag on %s", reader_name)
         if device.status == DeviceStatus.BORROWED:
-            success = LockerService.return_unattended(db_session, device.id)
-            name = device.name
+            # Snapshot the payload scalars before the service call: a
+            # concurrent dashboard delete can make the ORM instance stale
+            # (or, historically, expired) under the tap.
+            view = _tap_view(device)
+            success = LockerService.return_unattended(db_session, view.id)
+            name = view.name
             message = f"{name} returned." if success else f"Could not return {name}."
             return _device_action(
-                device, success=success, action="return", message=message
+                view, success=success, action="return", message=message
             )
         return TapResult(
             event="device_tag_idle",
@@ -305,16 +343,29 @@ def _auto_intent(
     session_mgr: SessionManager,
     device: Device,
 ) -> TapResult:
-    """Borrow, return, or request handover from device status. Session stays open. Always touch()."""
+    """Two-step Return → Borrow flow. Session stays open. Always touch().
+
+    AVAILABLE tags borrow; BORROWED tags return for ANY logged-in user —
+    the original borrower is credited with the return (``performed_by``
+    records the tapping user) — so a colleague putting a vacationing
+    teammate's device back simply taps the tag, and the next tap (theirs
+    or anyone else's) borrows the now-available device. There is no
+    one-step handover prompt anymore.
+    """
     user_session = session_mgr.current_session
     if user_session is None:
         return TapResult(event=None)
 
     user_session.touch()
-    name = device.name
+    # Snapshot the payload scalars before any LockerService call: a
+    # concurrent dashboard delete can make the ORM instance stale (or,
+    # historically, expired) under the tap, and the device_action payload
+    # must still be buildable afterwards.
+    view = _tap_view(device)
+    name = view.name
 
     if device.status == DeviceStatus.AVAILABLE:
-        outcome = LockerService.borrow_device(db_session, user_session, device.id)
+        outcome = LockerService.borrow_device(db_session, user_session, view.id)
         if outcome:
             message = f"{name} borrowed."
         else:
@@ -323,7 +374,7 @@ def _auto_intent(
                 message += f": {outcome.reason}"
             message += "."
         return _device_action(
-            device,
+            view,
             success=outcome.success,
             action="borrow" if outcome else "refused",
             message=message,
@@ -336,66 +387,34 @@ def _auto_intent(
         )
 
     if device.status == DeviceStatus.BORROWED:
+        # Two-step Return → Borrow flow (Plan 09): the one-step handover
+        # prompt is gone. Any logged-in tap on a borrowed device returns it;
+        # the original borrower is credited (performed_by records this user)
+        # so the very next tap — theirs or a colleague's — can borrow it.
         user = user_session.user
-        if device.current_borrower_id == user.id or user.role == UserRole.ADMIN:
-            success = LockerService.return_device(db_session, user_session, device.id)
-            message = f"{name} returned." if success else f"Could not return {name}."
-            return _device_action(
-                device,
-                success=success,
-                action="return",
-                message=message,
-                borrowed_count=DeviceRepository.count_borrowed_by_user(
-                    db_session, user_session.user.id
-                ),
-                max_borrows_limit=max_borrows(),
-            )
-
-        # Another user holds the device; offer a handover instead of failing —
-        # but only when the transfer could actually succeed (the service owns
-        # the refusal ladder: borrow limit, session state, …).
-        current_holder = device.current_borrower
-        current_holder_name = current_holder.display_name if current_holder else "someone"
-        check = LockerService.check_transfer(db_session, user_session, device)
-        if not check:
-            message = f"Could not transfer {name}"
-            if check.reason:
-                message += f": {check.reason}"
-            message += "."
-            return _device_action(
-                device,
-                success=False,
-                action="refused",
-                message=message,
-                borrowed_count=DeviceRepository.count_borrowed_by_user(
-                    db_session, user_session.user.id
-                ),
-                max_borrows_limit=max_borrows(),
-            )
-        return TapResult(
-            event="handover_requested",
-            payload={
-                "device_id": device.id,
-                "device_name": device.name,
-                "current_holder_id": device.current_borrower_id,
-                "current_holder_name": current_holder_name,
-                "user_id": user.id,
-                "user_name": user.display_name,
-                "calibration_state": check.calibration_state,
-                "calibration_warning": check.calibration_warning,
-            },
-            cli_message=f"{name} is held by {current_holder_name}. Transfer to {user.display_name}?",
+        success, message = LockerService.return_device(
+            db_session, user_session, view.id, allow_other_borrower=True
+        )
+        return _device_action(
+            view,
+            success=success,
+            action="return",
+            message=message,
+            borrowed_count=DeviceRepository.count_borrowed_by_user(
+                db_session, user.id
+            ),
+            max_borrows_limit=max_borrows(),
         )
 
     # Maintenance and any later block state: the service is the authority on
     # why a unit cannot be borrowed — ask it and report its reason.
-    outcome = LockerService.borrow_device(db_session, user_session, device.id)
+    outcome = LockerService.borrow_device(db_session, user_session, view.id)
     message = f"Could not borrow {name}"
     if outcome.reason:
         message += f": {outcome.reason}"
     message += "."
     return _device_action(
-        device,
+        view,
         success=False,
         action="refused",
         message=message,
