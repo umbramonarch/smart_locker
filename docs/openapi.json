@@ -1501,20 +1501,44 @@
     "/api/dashboard/transactions": {
       "get": {
         "summary": "Dashboard Transactions",
-        "description": "Transaction history for the network dashboard (public).\n\nReturns the most recent 500 borrow/return transactions in reverse\nchronological order.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    list[dict]: One dict per transaction with timestamp, user, device,\n                type, performed-by (for admin returns), and notes.",
+        "description": "Transaction history for the network dashboard (public).\n\nReturns the most recent borrow/return transactions in reverse\nchronological order.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n    limit: Maximum number of transactions to return (1-1000,\n        default 500).\n\nReturns:\n    list[dict]: One dict per transaction with timestamp, user, device,\n                PM number, type, performed-by (for admin returns), and\n                notes.",
         "operationId": "dashboard_transactions_api_dashboard_transactions_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 500,
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
                   "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
                   "title": "Response Dashboard Transactions Api Dashboard Transactions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

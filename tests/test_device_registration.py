@@ -487,3 +487,35 @@ class TestDeleteRegisteredDevice:
         """Deleting a device id that does not exist raises DeviceNotFound."""
         with pytest.raises(DeviceNotFound):
             DeviceRegistrationService.delete_registered_device(db_session, 99999)
+
+    def test_set_owner_on_non_locker_pm_discards_queued_pending_clear(
+        self, db_session, tmp_path, monkeypatch, scheduled
+    ):
+        """Direct owner write on a non-locker PM drops any stale _pending_cleared_pms entry."""
+        from smart_locker.services.owner_edit import set_owner
+        from smart_locker.sync import location_writeback as wb_module
+
+        missing_path = tmp_path / "missing.xlsx"
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(missing_path)
+        )
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.clear()
+        device = self._make_device(db_session)
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+        assert pm_match_key("PM-DEL") in wb_module._pending_cleared_pms
+
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-DEL", "Deletable Scope", "Locker"],
+        ])
+        res = set_owner(db_session, path, "PM-DEL", "Field Engineer")
+        assert res.locker is False
+        assert res.owner == "Field Engineer"
+        assert pm_match_key("PM-DEL") not in wb_module._pending_cleared_pms
+
+        # Running write_location afterward preserves 'Field Engineer'.
+        wb_module.write_location(db_session, path)
+        ws = load_workbook(path).active
+        assert ws.cell(row=2, column=3).value == "Field Engineer"

@@ -667,6 +667,24 @@ def clear_deleted_device_location(
     return res
 
 
+def discard_pending_cleared_pm(pm_number: str) -> None:
+    """Drop a queued deleted-device Location clear for ``pm_number``. Never raises.
+
+    Companion to ``clear_deleted_device_location``: once a direct Location
+    write has set a PM's owner (dashboard owner edit on a non-locker PM),
+    any queued clear from an earlier device deletion is stale and must not
+    overwrite the new owner on the next scheduled write-back.
+
+    Args:
+        pm_number: Equipment number whose queued clear should be dropped.
+    """
+    key = pm_match_key((pm_number or "").strip())
+    if not key:
+        return
+    with _scheduled_lock:
+        _pending_cleared_pms.discard(key)
+
+
 def write_location(session: Session, source_path: str | Path) -> WritebackResult:
     """Write locker location into the Location column. Never raises.
 

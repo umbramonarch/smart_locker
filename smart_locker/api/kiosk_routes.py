@@ -267,7 +267,9 @@ def return_device(
     device = DeviceRepository.find_by_id(db, device_id)
     device_name = device.name if device else f"Device {device_id}"
 
-    success = LockerService.return_device(db, user_session, device_id)
+    # LockerService.return_device -> (success, kiosk-safe message); the API
+    # keeps its own response wording for contract stability.
+    success, _message = LockerService.return_device(db, user_session, device_id)
 
     if success:
         return {

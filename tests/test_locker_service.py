@@ -369,18 +369,16 @@ def test_kiosk_frontend_enables_borrow_with_calibration_warning_contract() -> No
     assert "Confirm Borrow (Calibration Warning)" in open_detail_block
     assert "cal-warn" in open_detail_block
 
-    open_handover_block = app_js.split("function openHandover(")[1].split(
-        "function closeHandover(", 1
+    show_borrow_block = app_js.split("function showBorrowOverlay(")[1].split(
+        "function dismissSlotOverlay(", 1
     )[0]
-    assert "data.calibration_warning" in open_handover_block
-
-    accept_handover_block = app_js.split("async function acceptHandover(")[1].split(
-        "/* =", 1
-    )[0]
-    assert "result.calibration_warning" in accept_handover_block
+    assert "data.calibration_warning" in show_borrow_block
+    assert "handover_requested" not in app_js
+    assert "function openHandover(" not in app_js
 
     assert ".cal-row-overdue" in style_css
     assert ".cal-row-due" in style_css
+    assert "#overlay-handover" not in style_css
 
 
 def test_kiosk_frontend_prominent_borrow_confirmation_overlay_contract() -> None:
@@ -450,3 +448,41 @@ def test_kiosk_frontend_prominent_borrow_confirmation_overlay_contract() -> None
         "function ", 1
     )[0]
     assert "PERF.lite ? 200 : 710" in dismiss_slot_block
+
+    # Plan 09: handover overlay removed from index.html; slot overlay hint
+    # prompts a logged-in user that a second tap borrows under their name.
+    assert 'id="overlay-handover"' not in index_html
+    assert "Tap device tag again to borrow under your name" in slot_overlay_block
+
+
+def test_return_device_allow_other_borrower_records_performed_by(
+    db_session,
+) -> None:
+    """LockerService.return_device refuses non-admin colleague returns by default
+    but allows them with allow_other_borrower=True, crediting the original borrower."""
+    user_a = _create_user(db_session, "Original Holder")
+    user_b = _create_user(db_session, "Colleague Returner")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_a = SessionManager().start_session(user_a)
+    assert LockerService.borrow_device(db_session, sess_a, dev.id).success is True
+
+    sess_b = SessionManager().start_session(user_b)
+    ok_default, msg_default = LockerService.return_device(
+        db_session, sess_b, dev.id
+    )
+    assert ok_default is False
+    assert "Only the current borrower or an admin" in msg_default
+
+    ok_allowed, msg_allowed = LockerService.return_device(
+        db_session, sess_b, dev.id, allow_other_borrower=True
+    )
+    assert ok_allowed is True
+    assert msg_allowed == f"{dev.name} returned."
+
+    txns = TransactionRepository.get_device_history(db_session, dev.id)
+    assert len(txns) == 2
+    assert txns[0].user_id == user_a.id
+    assert txns[0].performed_by_id == user_b.id
+

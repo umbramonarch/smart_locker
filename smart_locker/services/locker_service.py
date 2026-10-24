@@ -204,86 +204,103 @@ class LockerService:
         user_session: UserSession,
         device_id: int,
         notes: str | None = None,
-    ) -> bool:
+        *,
+        allow_other_borrower: bool = False,
+    ) -> tuple[bool, str]:
         """Return a borrowed device.
+
+        The recorded borrower, an admin, or — with ``allow_other_borrower``
+        — any logged-in colleague (two-step Return → Borrow flow) may
+        return it. When someone other than the recorded borrower returns
+        the device, the original borrower stays on the transaction log and
+        ``performed_by_id`` records who physically returned it.
 
         Args:
             db_session: Active database session.
             user_session: Current authenticated user session.
             device_id: ID of device to return.
             notes: Optional notes for the transaction.
+            allow_other_borrower: When True, a non-admin user may return a
+                device currently borrowed by someone else.
 
         Returns:
-            True if return succeeded, False otherwise.
+            Tuple of (success, kiosk-safe message). The message is a full
+            sentence ready for the SSE overlay or API response.
         """
-        if user_session.is_expired:
-            logger.warning("Return attempted with expired session.")
-            return False
+        with USER_STATE_LOCK:
+            if user_session.is_expired:
+                logger.warning("Return attempted with expired session.")
+                return False, "Session expired — tap your card again."
 
-        device = DeviceRepository.find_by_id(db_session, device_id)
-        if device is None:
-            logger.warning("Return failed: device %d not found.", device_id)
-            return False
+            device = DeviceRepository.find_by_id(db_session, device_id)
+            if device is None:
+                logger.warning("Return failed: device %d not found.", device_id)
+                return False, "Device not found."
 
-        if device.status != DeviceStatus.BORROWED:
-            logger.warning(
-                "Return failed: device %d (%s) is not borrowed.",
-                device_id,
-                device.name,
-            )
-            return False
-
-        user = user_session.user
-        if device.current_borrower_id != user.id:
-            if user.role != UserRole.ADMIN:
+            if device.status != DeviceStatus.BORROWED:
                 logger.warning(
-                    "Return failed: device %d is borrowed by user %d, not %d.",
-                    device_id,
-                    device.current_borrower_id,
-                    user.id,
-                )
-                return False
-
-            # Admin returning on behalf of the original borrower
-            original_borrower_id = device.current_borrower_id
-            if original_borrower_id is None:
-                logger.warning(
-                    "Return failed: device %d (%s) has no borrower.",
+                    "Return failed: device %d (%s) is not borrowed.",
                     device_id,
                     device.name,
                 )
-                return False
+                return False, f"{device.name} is not borrowed."
+
+            user = user_session.user
+            if device.current_borrower_id != user.id:
+                if user.role != UserRole.ADMIN and not allow_other_borrower:
+                    logger.warning(
+                        "Return failed: device %d is borrowed by user %d, not %d.",
+                        device_id,
+                        device.current_borrower_id,
+                        user.id,
+                    )
+                    return (
+                        False,
+                        "Only the current borrower or an admin can return this device.",
+                    )
+
+                # Return on behalf of the original borrower: they stay on the
+                # transaction log; performed_by records who returned it.
+                original_borrower_id = device.current_borrower_id
+                if original_borrower_id is None:
+                    logger.warning(
+                        "Return failed: device %d (%s) has no borrower.",
+                        device_id,
+                        device.name,
+                    )
+                    return False, f"{device.name} has no recorded borrower."
+
+                DeviceRepository.return_device(db_session, device)
+                TransactionRepository.log_return(
+                    db_session,
+                    user_id=original_borrower_id,
+                    device_id=device_id,
+                    notes=notes,
+                    performed_by_id=user.id,
+                )
+                user_session.touch()
+                _write_location(db_session)
+                logger.info(
+                    "%s returned %s (device=%d) on behalf of user %d",
+                    user.display_name,
+                    device.name,
+                    device_id,
+                    original_borrower_id,
+                )
+                return True, f"{device.name} returned."
+
             DeviceRepository.return_device(db_session, device)
-            TransactionRepository.log_return(
-                db_session,
-                user_id=original_borrower_id,
-                device_id=device_id,
-                notes=notes,
-                performed_by_id=user.id,
-            )
+            TransactionRepository.log_return(db_session, user.id, device_id, notes)
             user_session.touch()
             _write_location(db_session)
+
             logger.info(
-                "Admin %s returned %s (device=%d) on behalf of user %d",
+                "%s returned %s (device=%d)",
                 user.display_name,
                 device.name,
                 device_id,
-                original_borrower_id,
             )
-            return True
-
-        DeviceRepository.return_device(db_session, device)
-        TransactionRepository.log_return(db_session, user.id, device_id, notes)
-        user_session.touch()
-        _write_location(db_session)
-
-        logger.info(
-            "%s returned %s (device=%d)",
-            user.display_name,
-            device.name,
-            device_id,
-        )
-        return True
+            return True, f"{device.name} returned."
 
     @staticmethod
     def check_transfer(
@@ -495,43 +512,46 @@ class LockerService:
         Returns:
             True if return succeeded, False otherwise.
         """
-        device = DeviceRepository.find_by_id(db_session, device_id)
-        if device is None:
-            logger.warning("Unattended return failed: device %d not found.", device_id)
-            return False
+        with USER_STATE_LOCK:
+            device = DeviceRepository.find_by_id(db_session, device_id)
+            if device is None:
+                logger.warning(
+                    "Unattended return failed: device %d not found.", device_id
+                )
+                return False
 
-        if device.status != DeviceStatus.BORROWED:
-            logger.warning(
-                "Unattended return failed: device %d (%s) is not borrowed.",
-                device_id,
-                device.name,
+            if device.status != DeviceStatus.BORROWED:
+                logger.warning(
+                    "Unattended return failed: device %d (%s) is not borrowed.",
+                    device_id,
+                    device.name,
+                )
+                return False
+
+            original_borrower_id = device.current_borrower_id
+            if original_borrower_id is None:
+                logger.warning(
+                    "Unattended return failed: device %d (%s) has no borrower.",
+                    device_id,
+                    device.name,
+                )
+                return False
+
+            DeviceRepository.return_device(db_session, device)
+            TransactionRepository.log_return(
+                db_session,
+                user_id=original_borrower_id,
+                device_id=device_id,
+                notes="returned at kiosk without card",
             )
-            return False
-
-        original_borrower_id = device.current_borrower_id
-        if original_borrower_id is None:
-            logger.warning(
-                "Unattended return failed: device %d (%s) has no borrower.",
-                device_id,
+            _write_location(db_session)
+            logger.info(
+                "Unattended return of %s (device=%d) for user %d",
                 device.name,
+                device_id,
+                original_borrower_id,
             )
-            return False
-
-        DeviceRepository.return_device(db_session, device)
-        TransactionRepository.log_return(
-            db_session,
-            user_id=original_borrower_id,
-            device_id=device_id,
-            notes="returned at kiosk without card",
-        )
-        _write_location(db_session)
-        logger.info(
-            "Unattended return of %s (device=%d) for user %d",
-            device.name,
-            device_id,
-            original_borrower_id,
-        )
-        return True
+            return True
 
     @staticmethod
     def get_available_devices(db_session: Session) -> list[Device]:

@@ -899,13 +899,16 @@ class TestDashboardDeviceDeleteApi:
         assert resp.status_code == 200
 
         rows = client.get("/api/dashboard/transactions").json()
-        assert [(r["transaction_type"], r["device_name"]) for r in rows] == [
-            ("return", "Camera"),
-            ("borrow", "Camera"),
+        assert [
+            (r["transaction_type"], r["pm_number"], r["device_name"])
+            for r in rows
+        ] == [
+            ("return", "PM-001", "Camera"),
+            ("borrow", "PM-001", "Camera"),
         ]
         for row in rows:
             assert set(row) == {
-                "timestamp", "user_name", "device_name",
+                "timestamp", "user_name", "pm_number", "device_name",
                 "transaction_type", "performed_by", "notes",
             }
         assert rows[1]["notes"] == "lab use"
@@ -1001,4 +1004,69 @@ class TestDashboardDeviceDeleteApi:
             in app
         )
         assert "closeDetail();" in app
+
+    def test_owner_edit_on_deleted_non_locker_pm_discards_pending_cleared_pm(
+        self, client, test_devices, tmp_path, monkeypatch, db_session
+    ):
+        """Setting a new owner on a previously deleted offline PM clears its
+        queued _pending_cleared_pms entry so a later write_location does not
+        overwrite the new owner."""
+        from smart_locker.domain.identifiers import pm_match_key
+        from smart_locker.sync import location_writeback as wb_module
+
+        missing_path = tmp_path / "offline-share.xlsx"
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(missing_path)
+        )
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.clear()
+
+        resp = client.post(f"/api/dashboard/devices/{test_devices[0].id}/delete")
+        assert resp.status_code == 200
+        wb_module.flush_scheduled_writeback()
+        assert pm_match_key("PM-001") in wb_module._pending_cleared_pms
+
+        # Share comes back online; admin assigns a new owner to the now-non-locker PM.
+        online_path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-001", "Camera", "Locker"],
+        ])
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(online_path)
+        )
+        owner_resp = client.post(
+            "/api/dashboard/owner",
+            json={"pm_number": "PM-001", "owner": "New Non-Locker Owner"},
+        )
+        assert owner_resp.status_code == 200
+        assert pm_match_key("PM-001") not in wb_module._pending_cleared_pms
+
+        # Subsequent scheduled write-back must not overwrite the new owner.
+        wb_module.write_location(db_session, online_path)
+        assert _location_cell(online_path, "PM-001") == "New Non-Locker Owner"
+
+    def test_frontend_wires_transaction_pm_column_and_search_filter(self):
+        """dashboard.html and dashboard.js expose the PM Number column and live
+        search filter for the Transaction History table (Plan 09)."""
+        from pathlib import Path
+
+        html = (
+            Path(__file__).resolve().parents[2]
+            / "smart_locker"
+            / "frontend"
+            / "dashboard.html"
+        ).read_text(encoding="utf-8")
+        dash = _dashboard_js()
+
+        assert 'id="col-tx-asset-label"' in html
+        assert 'id="admin-tx-search"' in html
+        assert 'id="admin-tx-count"' in html
+
+        apply_label = _js_function(dash, "applyAssetLabel")
+        assert "col-tx-asset-label" in apply_label
+
+        render_tx = _js_function(dash, "renderAdminTransactions")
+        assert "t.pm_number" in render_tx
+        assert "admin-tx-count" in render_tx
+
 

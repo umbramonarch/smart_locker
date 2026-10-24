@@ -1,10 +1,12 @@
 """
 File: tap_router.py
 Description: Classify an NFC UID as a work card, device tag, or unknown, and
-             apply idle login / logout / auto-intent borrow-return. Idle
-             borrowed tags return without a work card. Shared by the web NFC
-             bridge and the CLI event loop. Never includes the raw UID in
-             results or log lines.
+             apply idle login / logout / two-step auto-intent: any logged-in
+             tap on a borrowed device tag returns it (the original borrower
+             is credited) and the next tap borrows the now-available device.
+             Idle borrowed tags return without a work card. Shared by the
+             web NFC bridge and the CLI event loop. Never includes the raw
+             UID in results or log lines.
 Project: smart_locker/auth
 Notes: Never includes the raw UID in results or log lines.
 """
@@ -20,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from config.settings import max_borrows
 from smart_locker.auth.session_manager import SessionManager
-from smart_locker.database.models import Device, DeviceStatus, User, UserRole
+from smart_locker.database.models import Device, DeviceStatus, User
 from smart_locker.database.repositories import DeviceRepository, UserRepository
 from smart_locker.security.hashing import compute_uid_hmac
 from smart_locker.services.locker_service import LockerService
@@ -305,7 +307,15 @@ def _auto_intent(
     session_mgr: SessionManager,
     device: Device,
 ) -> TapResult:
-    """Borrow, return, or request handover from device status. Session stays open. Always touch()."""
+    """Two-step Return → Borrow flow. Session stays open. Always touch().
+
+    AVAILABLE tags borrow; BORROWED tags return for ANY logged-in user —
+    the original borrower is credited with the return (``performed_by``
+    records the tapping user) — so a colleague putting a vacationing
+    teammate's device back simply taps the tag, and the next tap (theirs
+    or anyone else's) borrows the now-available device. There is no
+    one-step handover prompt anymore.
+    """
     user_session = session_mgr.current_session
     if user_session is None:
         return TapResult(event=None)
@@ -336,55 +346,23 @@ def _auto_intent(
         )
 
     if device.status == DeviceStatus.BORROWED:
+        # Two-step Return → Borrow flow (Plan 09): the one-step handover
+        # prompt is gone. Any logged-in tap on a borrowed device returns it;
+        # the original borrower is credited (performed_by records this user)
+        # so the very next tap — theirs or a colleague's — can borrow it.
         user = user_session.user
-        if device.current_borrower_id == user.id or user.role == UserRole.ADMIN:
-            success = LockerService.return_device(db_session, user_session, device.id)
-            message = f"{name} returned." if success else f"Could not return {name}."
-            return _device_action(
-                device,
-                success=success,
-                action="return",
-                message=message,
-                borrowed_count=DeviceRepository.count_borrowed_by_user(
-                    db_session, user_session.user.id
-                ),
-                max_borrows_limit=max_borrows(),
-            )
-
-        # Another user holds the device; offer a handover instead of failing —
-        # but only when the transfer could actually succeed (the service owns
-        # the refusal ladder: borrow limit, session state, …).
-        current_holder = device.current_borrower
-        current_holder_name = current_holder.display_name if current_holder else "someone"
-        check = LockerService.check_transfer(db_session, user_session, device)
-        if not check:
-            message = f"Could not transfer {name}"
-            if check.reason:
-                message += f": {check.reason}"
-            message += "."
-            return _device_action(
-                device,
-                success=False,
-                action="refused",
-                message=message,
-                borrowed_count=DeviceRepository.count_borrowed_by_user(
-                    db_session, user_session.user.id
-                ),
-                max_borrows_limit=max_borrows(),
-            )
-        return TapResult(
-            event="handover_requested",
-            payload={
-                "device_id": device.id,
-                "device_name": device.name,
-                "current_holder_id": device.current_borrower_id,
-                "current_holder_name": current_holder_name,
-                "user_id": user.id,
-                "user_name": user.display_name,
-                "calibration_state": check.calibration_state,
-                "calibration_warning": check.calibration_warning,
-            },
-            cli_message=f"{name} is held by {current_holder_name}. Transfer to {user.display_name}?",
+        success, message = LockerService.return_device(
+            db_session, user_session, device.id, allow_other_borrower=True
+        )
+        return _device_action(
+            device,
+            success=success,
+            action="return",
+            message=message,
+            borrowed_count=DeviceRepository.count_borrowed_by_user(
+                db_session, user.id
+            ),
+            max_borrows_limit=max_borrows(),
         )
 
     # Maintenance and any later block state: the service is the authority on
