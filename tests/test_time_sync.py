@@ -10,7 +10,7 @@ Notes: Run with: python -m pytest tests/test_time_sync.py -v
 
 import subprocess
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,10 +59,21 @@ class TestTimeSyncService:
     def test_plus_three_days_drift_updates_today_calibration_and_models(
         self, db_session
     ):
-        """A +3 day client drift updates today_local, calibration_info, and TransactionLog.timestamp."""
-        base_today = date.today()
+        """A +3 day client drift updates today_local, calibration_info, and TransactionLog.timestamp.
+
+        The drift is three days of *UTC*, so the shifted local date is derived
+        from the same instant arithmetic the service uses rather than assuming
+        "three UTC days == three local dates": a DST change inside the window
+        moves the local calendar date by two days instead of three, and the
+        hardcoded -1 used to fail twice a year.
+        """
         base_utc = datetime.now(timezone.utc)
+        base_today = base_utc.astimezone().date()
         due_in_two_days = base_today + timedelta(days=2)
+        expected_today = (base_utc + timedelta(days=3)).astimezone().date()
+        expected_days_left = (due_in_two_days - expected_today).days
+        # -1 normally, 0 when the +3 day window crosses a DST boundary.
+        assert expected_days_left in (-1, 0)
 
         # Before sync: due in 2 days -> due_soon (+2 days left)
         before_cal = calibration_info(due_in_two_days)
@@ -80,21 +91,29 @@ class TestTimeSyncService:
         assert get_time_offset_seconds() == pytest.approx(3 * 86400, abs=5.0)
 
         # today_local() and now_utc() immediately reflect +3 days
-        assert today_local() == base_today + timedelta(days=3)
+        assert today_local() == expected_today
         assert (now_utc() - base_utc).total_seconds() == pytest.approx(
             3 * 86400, abs=5.0
         )
 
         # calibration_info(), calibration_fields(), calibration_snapshot(), days_left(), calibration_state()
         after_cal = calibration_info(due_in_two_days)
-        assert after_cal["calibration_days_left"] == -1
-        assert after_cal["calibration_state"] == "overdue"
-        assert "overdue by 1 day(s)" in (after_cal["calibration_warning"] or "")
+        assert after_cal["calibration_days_left"] == expected_days_left
+        assert after_cal["calibration_state"] == (
+            "overdue" if expected_days_left < 0 else "due"
+        )
+        if expected_days_left < 0:
+            assert (
+                f"overdue by {-expected_days_left} day(s)"
+                in (after_cal["calibration_warning"] or "")
+            )
+        else:
+            assert "due today" in (after_cal["calibration_warning"] or "")
         assert calibration_fields(due_in_two_days) == after_cal
-        assert days_left(due_in_two_days) == -1
-        assert calibration_state(due_in_two_days) == "overdue"
+        assert days_left(due_in_two_days) == expected_days_left
+        assert calibration_state(due_in_two_days) == after_cal["calibration_state"]
         snap_today, _ = calibration_snapshot()
-        assert snap_today == base_today + timedelta(days=3)
+        assert snap_today == expected_today
 
         # TransactionLog.timestamp default (via models._utcnow -> domain.dates.utc_now) reflects +3 days
         user = UserRepository.create(

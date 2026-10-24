@@ -326,6 +326,13 @@ def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
     window a bad push looks exactly like a catch-up, and adopting the row it
     mis-stamped would refuse every truthful correction afterwards.
 
+    A retirement here does not end that window either. The next truthful poll is
+    a *forward* jump, so ``_bound_lan_clock_sync`` snapshots a fresh floor with
+    a cutoff of the backdated clock plus the dead band, which drops every row
+    written since boot and restores the pre-power-off floor. A second backdate is
+    then accepted, and the loop repeats until the service restarts with the
+    clock back at real time.
+
     Args:
         epoch_ms: Client-supplied epoch in milliseconds.
 
@@ -395,8 +402,14 @@ def time_sync(
     LAN floor is still the pre-power-off snapshot, so a rewind above it (a phone
     dated yesterday) is accepted; forward-only corrections and dead-band polls
     never retire the chain before that backdate, and on a site whose only polls
-    are in the dead band the backdate does not retire it either. A chain opened
-    later in the run is never re-anchored, and an eligible one is refused when
+    are in the dead band the backdate does not retire it either. An accepted
+    backdate is not transient: the next truthful poll is a forward jump whose
+    snapshot cutoff is the backdated clock, so the floor reverts to the
+    pre-power-off row, a second backdate is accepted, and the loop repeats until
+    the service restarts with the clock back at real time. Past
+    ``LAN_CATCH_UP_BOOT_WINDOW_SECONDS`` of uptime the new chain cannot be
+    re-anchored, so no arrival order drains it. A chain opened later in the run
+    is never re-anchored in the first place, and an eligible one is refused when
     the clock is more than 30 days past its floor, so a far-future bad push
     still cannot be walked down and retired.
 

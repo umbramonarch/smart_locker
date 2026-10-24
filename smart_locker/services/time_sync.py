@@ -31,7 +31,11 @@ Notes: The Pi has no battery-backed RTC and no NTP (isolated LAN), so after
        chain. Re-anchoring alone does not protect rows written since boot:
        forward-only and dead-band corrections never retire the chain, so the
        window documented in docs/adr/0008-dashboard-auth-model.md can outlast
-       the correction that re-anchors it. The re-anchor is refused for a chain
+       the correction that re-anchors it. Nor does an accepted backdate end it:
+       the next truthful poll is a forward jump whose snapshot cutoff is the
+       backdated clock, so the floor reverts to the pre-power-off row and the
+       backdate / truthful-poll loop repeats until a service restart taken with
+       the clock back at real time. The re-anchor is refused for a chain
        opened later (not a catch-up) and for a clock more than
        LAN_CATCH_UP_MAX_OUTAGE_SECONDS past the baseline, so a far-future bad
        push cannot be walked down and retired while the appliance is still
@@ -310,9 +314,22 @@ def maybe_reanchor_lan_forward_floor(
     window a bad push is indistinguishable from a genuine catch-up, so a
     ``+10 d`` push followed by one tap makes the row it mis-stamped the newest
     row at or before the jumped clock; adopting it refuses every truthful
-    correction afterwards (the permanent pin). The accepted backdate is
-    transient instead: the next truthful poll moves the clock forward again and
-    the live floor re-arms.
+    correction afterwards (the permanent pin).
+
+    Nor is an accepted backdate "transient". The clock does come back — the next
+    truthful poll applies a forward jump — but that jump opens a *new* chain,
+    and its snapshot is read with a cutoff of the backdated clock plus the dead
+    band (``_record_forward_jump_floor``), so every row written since boot is
+    dropped again and the floor reverts to the pre-power-off row. A second
+    backdate is therefore accepted too, and the backdate / truthful-poll loop
+    repeats until the service restarts while the clock is back at real time
+    (with no chain, the floor is read live at the real clock and the backdate is
+    refused). Past ``LAN_CATCH_UP_BOOT_WINDOW_SECONDS`` of uptime the new chain
+    is not re-anchorable at all, so not even the "fast PC, then truthful PC"
+    order drains it. That is a documented trade, not an oversight; the
+    alternative measured a worse failure (a ``+10 min`` push inside the plausible
+    band would hand the next snapshot that mis-stamped row as its floor, and then
+    refuse a legitimate PC five minutes slow).
 
     The catch-up guard is what keeps this from undoing the anti-ratchet work.
     A chain opened while the appliance had been up for a while was started from

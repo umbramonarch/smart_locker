@@ -957,7 +957,10 @@ label's tooltip. Cases that still need the Pi itself (SSH `sudo date -s "<...>"`
 is the real out-of-band path): rows written during a bad window stay in the ledger as
 future-dated entries until real time passes them; every browser on the LAN agreeing with the
 wrong clock; a service restart while the clock is still ahead (the snapshot lives in memory);
-two browsers driving different wrong future clocks; and the post-power-off case below.
+two browsers driving different wrong future clocks; and the post-power-off case below. Two
+recovery steps cover the post-power-off window: once a dashboard poll has put the clock back at
+real time, `sudo systemctl restart smart-locker` clears the stale chain and restores the live
+audit floor (see below), and `sudo date -s "<...>"` still sets the clock directly over SSH.
 `fake-hwclock` restores the clock *saved at shutdown*, so a snapshot taken during a normal
 post-boot catch-up has a baseline behind real time by the whole power-off duration (a weekend
 is about 60 h), which no truthful catch-up can reach. A chain opened within six hours of boot
@@ -973,16 +976,25 @@ below the baseline and retires it (200); truthful polls inside the ±5 s dead ba
 that never re-anchor, and the backdate does not retire the chain either (200); only "a fast PC
 and then a truthful PC" retires the chain before the backdate (403). That gap is not one
 correction wide: forward-only and dead-band-only polling never close it before a backdate, and
-a dead-band-only site keeps it open until a later rewind or a restart — the same exposure as
-before re-anchoring existed, now stated instead of implied. It
+a dead-band-only site keeps it open until a later rewind — the same exposure as before
+re-anchoring existed, now stated instead of implied. It
 never refuses a truthful browser. The code deliberately does not raise the floor to the newest
 row at or before the jumped clock, nor retire on those polls: inside the boot window a `+10 d`
 push looks exactly like a catch-up, and one borrow in that window would make the mis-stamped
 row the newest row at or before the jumped clock, so raising the floor (or retiring, which
-reads the same live floor) would then refuse every truthful correction — the permanent pin.
-The accepted backdate is transient by comparison: rows are ordinary past rows, and the next
-truthful poll moves the clock forward and re-arms the live floor. Closing the window for good
-needs a persisted, trustworthy "last known truthful time", which the process does not keep. A
+reads the same live floor) would then refuse every truthful correction — the permanent pin. The
+same reasoning rules out remembering the pre-rewind clock as the next cutoff, which an earlier
+review suggested: a `+10 min` push is inside the plausible band, so the row *it* mis-stamped
+would become the next snapshot floor and a legitimate PC five minutes slow would be refused.
+A backdate that *is* accepted is **not** transient either. The clock does come back on the next
+truthful poll, but that poll is a forward jump, and its snapshot cutoff is the backdated clock,
+so every row written since boot is dropped from the floor again and a second backdate is
+accepted. The backdate / truthful poll loop repeats, and post-boot rows stay backdatable until
+the service restarts **while the clock is back at real time** — a fresh process has no chain, so
+the floor is read at the real clock and the next backdate is refused. Past six hours of uptime
+that new chain cannot be re-anchored at all, so no arrival order drains it. Closing the window
+for good needs a persisted, trustworthy "last known truthful time", which the process does not
+keep. A
 chain opened later in the run is never re-anchored, and an eligible one is refused when the
 clock is more than 30 days past its floor, so a wrong future clock cannot be walked back and
 retired while the Pi is still fast. If

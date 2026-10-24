@@ -8,7 +8,7 @@ Notes: Run with: python -m pytest tests/api/test_system_routes.py -v
 """
 
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -24,6 +24,7 @@ from smart_locker.services.time_sync import (
     get_lan_forward_anchor_clock,
     get_lan_forward_floor_epoch,
     get_time_offset_seconds,
+    reset_time_offset,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -125,8 +126,19 @@ class TestSystemTimeSyncRoute:
     def test_time_sync_when_drifted_returns_synced_true_and_updates_calibration(
         self, lan_client, mock_context, db_session
     ):
-        """A LAN browser posting a +3 day clock syncs the server and updates dashboard calibration."""
-        due_in_two_days = date.today() + timedelta(days=2)
+        """A LAN browser posting a +3 day clock syncs the server and updates dashboard calibration.
+
+        The drift is three days of *UTC*, so the shifted local date is derived
+        from the same instant arithmetic the service uses: a DST change inside
+        the window moves the local calendar date by two days, not three.
+        """
+        base_utc = datetime.now(timezone.utc)
+        due_in_two_days = base_utc.astimezone().date() + timedelta(days=2)
+        expected_days_left = (
+            due_in_two_days - (base_utc + timedelta(days=3)).astimezone().date()
+        ).days
+        # -1 normally, 0 when the +3 day window crosses a DST boundary.
+        assert expected_days_left in (-1, 0)
         DeviceRepository.create(
             db_session,
             name="Scoped Cal Meter",
@@ -166,11 +178,14 @@ class TestSystemTimeSyncRoute:
         sse_event = mock_context.sse_queue.get_nowait()
         assert sse_event == {"event": "device_updated", "time_synced": True}
 
-        # Dashboard devices endpoint immediately reflects the synced date (-1 days -> overdue)
+        # Dashboard devices endpoint immediately reflects the synced date
+        # (-1 day -> overdue; 0 days across a DST boundary -> due today)
         after_devices = lan_client.get("/api/dashboard/devices").json()
         assert len(after_devices) == 1
-        assert after_devices[0]["calibration_days_left"] == -1
-        assert after_devices[0]["calibration_state"] == "overdue"
+        assert after_devices[0]["calibration_days_left"] == expected_days_left
+        assert after_devices[0]["calibration_state"] == (
+            "overdue" if expected_days_left < 0 else "due"
+        )
 
     def test_time_sync_within_threshold_returns_synced_false_and_no_sse(
         self, lan_client, mock_context
@@ -799,6 +814,79 @@ class TestSystemTimeSyncLanBackdatingBound:
         assert "newest protected transaction" in refused.json()["detail"]
         assert abs(get_time_offset_seconds()) < 5.0
 
+    def test_accepted_backdate_is_not_transient_until_a_restart(
+        self, lan_client, client, db_session, monkeypatch
+    ):
+        """A backdate plus the next truthful poll does NOT re-arm the live floor; only a restart does.
+
+        Review finding at ``time_sync.py:314``: "the accepted backdate is
+        transient, the live floor re-arms" was wrong. The clock comes back, but
+        the truthful poll is a **forward** jump, so ``_record_forward_jump_floor``
+        snapshots with a cutoff of the backdated clock plus the dead band. Every
+        row written since boot is newer than that clock, so the snapshot reverts
+        to the pre-power-off row and a second backdate is accepted. The loop
+        repeats until the service restarts while the clock is back at real time
+        — a fresh process has no chain, so the floor is read live at the real
+        clock.
+        """
+        _pretend_just_booted(monkeypatch)
+        friday_floor = self._catch_up_after_a_60h_power_off(
+            lan_client, client, db_session
+        )
+        monday = TransactionRepository.get_newest_timestamp(db_session)
+
+        # Order 1: a slow PC re-anchors, then the backdate retires the chain.
+        assert _synced_ok(lan_client, int((time.time() - 120) * 1000))
+        backdate = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert backdate.status_code == 200
+        assert get_time_offset_seconds() == pytest.approx(-24 * 3600.0, abs=120.0)
+        assert get_lan_forward_floor_epoch() is None
+
+        # The next truthful poll restores the clock but opens a *new* chain
+        # whose floor is the pre-power-off row again: the Monday borrow is not
+        # protected by it.
+        truthful = _synced_ok(lan_client, _truthful_ms())
+        assert truthful["drift_seconds"] == pytest.approx(24 * 3600.0, abs=600.0)
+        assert abs(get_time_offset_seconds()) < 5.0
+        reopened_floor = get_lan_forward_floor_epoch()
+        assert reopened_floor is not None
+        assert reopened_floor == pytest.approx(friday_floor, abs=5.0)
+        assert monday is not None
+        assert reopened_floor < _epoch_utc(monday) - 3600
+
+        # So a second backdate is accepted as well, and the third round trip
+        # keeps working: the exposure does not heal itself.
+        second = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert second.status_code == 200
+        assert get_time_offset_seconds() == pytest.approx(-24 * 3600.0, abs=120.0)
+        assert _synced_ok(lan_client, _truthful_ms())
+        third = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert third.status_code == 200
+        assert get_time_offset_seconds() == pytest.approx(-24 * 3600.0, abs=120.0)
+
+        # The documented recovery: restart the service once the clock is back
+        # at real time. The fresh process has no chain, so the live floor is the
+        # Monday borrow and the backdate is refused.
+        assert _synced_ok(lan_client, _truthful_ms())
+        reset_time_offset()
+        assert get_lan_forward_floor_epoch() is None
+        after_restart = lan_client.post(
+            "/api/system/time-sync",
+            json={"epoch_ms": int((time.time() - 24 * 3600) * 1000)},
+        )
+        assert after_restart.status_code == 403
+        assert "newest protected transaction" in after_restart.json()["detail"]
+        assert abs(get_time_offset_seconds()) < 5.0
+
     def test_boot_window_bad_push_is_never_adopted_as_the_live_floor(
         self, lan_client, client, db_session, monkeypatch
     ):
@@ -813,8 +901,8 @@ class TestSystemTimeSyncLanBackdatingBound:
         it is the row its tap mis-stamped. Adopting that as the floor (or
         retiring, which reads the same live floor) refuses every truthful
         correction afterwards — the permanent pin the earlier review rounds
-        closed. The accepted backdate is transient instead: the next truthful
-        poll moves the clock forward and the live floor re-arms.
+        closed. The row is therefore kept out of the floor, and the accepted
+        backdate stays in the separate, documented residual instead.
         """
         _pretend_just_booted(monkeypatch)
         _seed_past_transaction(db_session)
