@@ -52,6 +52,37 @@ from smart_locker.sync import location_writeback, sync_status
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+# Calendar-day shift the local date takes from a +3 day *UTC* drift: -1 normally,
+# 0 across a fall-back (the offset shrinks, so +72 h lands earlier in the day),
+# and -2 across a spring-forward (the offset grows, so it lands later). Those are
+# the only three possibilities: the local day advances by three days plus
+# floor((local hour + offset delta) / 24), and a real offset delta is under a
+# day. Shared with tests/api/test_system_routes.py, which runs the same +3 day
+# scenario through the route, and checked against instant arithmetic by
+# test_plus_three_days_drift_dst_shift_range_is_complete.
+PLUS_THREE_DAY_LOCAL_DATE_SHIFTS = (-2, -1, 0)
+
+
+def _plus_three_day_shift(base_local: datetime, later_offset_hours: float) -> int:
+    """Days from the +3 day local date to a due date set two days after ``base_local``.
+
+    Models what ``test_plus_three_days_drift_updates_today_calibration_and_models``
+    derives at run time, but from a fixed instant and offset so a DST boundary
+    can be exercised on any host.
+
+    Args:
+        base_local: Local wall-clock instant the sync starts from.
+        later_offset_hours: UTC offset in force three days later.
+
+    Returns:
+        int: ``(base_local date + 2 days) - (base_local + 72 h UTC, local date)``.
+    """
+    base_utc = (base_local - base_local.utcoffset()).replace(tzinfo=timezone.utc)
+    later_local = (base_utc + timedelta(days=3)).astimezone(
+        timezone(timedelta(hours=later_offset_hours))
+    )
+    return (base_local.date() + timedelta(days=2) - later_local.date()).days
+
 
 class TestTimeSyncService:
     """Unit tests for sync_time_from_client, now_utc, and today_local."""
@@ -64,16 +95,17 @@ class TestTimeSyncService:
         The drift is three days of *UTC*, so the shifted local date is derived
         from the same instant arithmetic the service uses rather than assuming
         "three UTC days == three local dates": a DST change inside the window
-        moves the local calendar date by two days instead of three, and the
-        hardcoded -1 used to fail twice a year.
+        moves the local calendar date by two days (offset grows) or four days
+        (offset shrinks) instead of three, and the hardcoded -1 used to fail
+        twice a year.
         """
         base_utc = datetime.now(timezone.utc)
         base_today = base_utc.astimezone().date()
         due_in_two_days = base_today + timedelta(days=2)
         expected_today = (base_utc + timedelta(days=3)).astimezone().date()
         expected_days_left = (due_in_two_days - expected_today).days
-        # -1 normally, 0 when the +3 day window crosses a DST boundary.
-        assert expected_days_left in (-1, 0)
+        # -1 normally; 0 across a fall-back, -2 across a spring-forward boundary.
+        assert expected_days_left in PLUS_THREE_DAY_LOCAL_DATE_SHIFTS
 
         # Before sync: due in 2 days -> due_soon (+2 days left)
         before_cal = calibration_info(due_in_two_days)
@@ -145,6 +177,47 @@ class TestTimeSyncService:
         assert (tx_utc - base_utc).total_seconds() == pytest.approx(
             3 * 86400, abs=10.0
         )
+
+    def test_plus_three_days_drift_dst_shift_range_is_complete(self):
+        """The +3 day drift shifts the local date by 3 days, or by 2/4 across a DST change — never more.
+
+        Review finding at ``tests/test_time_sync.py:76``: the guard on the test
+        above allowed only ``(-1, 0)``, which is the autumn direction. Going the
+        other way the local offset grows, so +72 h of UTC can land a calendar
+        day later still (``-2``). This pins the complete range with fixed
+        offsets, so it does not depend on the runner's local zone or tzdata.
+        """
+        cet = timezone(timedelta(hours=1))
+        cest = timezone(timedelta(hours=2))
+
+        # Spring forward: offset grows by an hour, so Thu 23:30 + 72 h UTC is
+        # Mon 00:30 and a Saturday due date is two days overdue (-2).
+        spring = datetime(2027, 3, 25, 23, 30, tzinfo=cet)
+        assert _plus_three_day_shift(spring, 2) == -2
+        assert _plus_three_day_shift(spring, 1) == -1
+
+        # Autumn fall-back at the same local hour keeps the third day (-1).
+        autumn = datetime(2026, 10, 22, 23, 30, tzinfo=cest)
+        assert _plus_three_day_shift(autumn, 1) == -1
+
+        # Fall-back just after local midnight pushes the +3 day into a later
+        # calendar date, so a due date two days out is exactly today (0).
+        autumn_midnight = datetime(2026, 10, 23, 0, 30, tzinfo=cest)
+        assert _plus_three_day_shift(autumn_midnight, 1) == 0
+
+        # Outside a change the shift is exactly three days (-1).
+        plain = datetime(2026, 11, 11, 23, 30, tzinfo=cet)
+        assert _plus_three_day_shift(plain, 1) == -1
+
+        # The shared guard must accept exactly the three values the arithmetic
+        # can produce; anything outside it means the instant arithmetic drifted,
+        # and anything missing would flake the two tests that use it.
+        assert {
+            _plus_three_day_shift(spring, 2),
+            _plus_three_day_shift(spring, 1),
+            _plus_three_day_shift(autumn_midnight, 1),
+            _plus_three_day_shift(autumn, 1),
+        } == set(PLUS_THREE_DAY_LOCAL_DATE_SHIFTS)
 
     def test_sync_status_and_writeback_use_synced_clock(self):
         """sync_status and location_writeback timestamps follow the synced clock."""

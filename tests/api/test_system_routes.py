@@ -26,6 +26,7 @@ from smart_locker.services.time_sync import (
     get_time_offset_seconds,
     reset_time_offset,
 )
+from tests.test_time_sync import PLUS_THREE_DAY_LOCAL_DATE_SHIFTS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -130,15 +131,17 @@ class TestSystemTimeSyncRoute:
 
         The drift is three days of *UTC*, so the shifted local date is derived
         from the same instant arithmetic the service uses: a DST change inside
-        the window moves the local calendar date by two days, not three.
+        the window moves the local calendar date by two days (offset grows) or
+        four days (offset shrinks) instead of three.
         """
         base_utc = datetime.now(timezone.utc)
         due_in_two_days = base_utc.astimezone().date() + timedelta(days=2)
         expected_days_left = (
             due_in_two_days - (base_utc + timedelta(days=3)).astimezone().date()
         ).days
-        # -1 normally, 0 when the +3 day window crosses a DST boundary.
-        assert expected_days_left in (-1, 0)
+        # -1 normally; 0 across a fall-back, -2 across a spring-forward boundary
+        # (shared with the service-level twin of this test).
+        assert expected_days_left in PLUS_THREE_DAY_LOCAL_DATE_SHIFTS
         DeviceRepository.create(
             db_session,
             name="Scoped Cal Meter",
