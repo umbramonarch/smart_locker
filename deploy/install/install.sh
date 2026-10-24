@@ -17,7 +17,8 @@
 #   3. Enable pcscd (PC/SC daemon for the ACR1252U reader) + polkit rule.
 #   4. Install + enable the smart-locker systemd service.
 #   5. Scaffold the CIFS mount point and credentials file.
-#   6. Install the Chromium kiosk autostart entry for the app user.
+#   6. Install the Chromium kiosk autostart entry for the app user, and hide the
+#      GNOME keyring components so the kiosk never shows a password prompt.
 #
 # Overridable via environment variables:
 #   SMART_LOCKER_DIR   (default: the repo this script lives in)
@@ -331,13 +332,65 @@ fi
 echo "    Then add the fstab line from deploy/mount/fstab.snippet and run: sudo mount $MOUNT_POINT"
 
 # --- 6. Chromium kiosk autostart for the app user ---
+# PRIVILEGE NOTE: this script runs as root, and /home/$APP_USER belongs to the
+# service account, which can plant a symlink there (e.g.
+# ~/.config/autostart/gnome-keyring-ssh.desktop -> /etc/passwd). `cat >`,
+# `chown`, `chmod`, and `rm` all follow such a link, and fs.protected_symlinks
+# does not apply to a directory that is neither sticky nor world-writable — so a
+# root write into the home would be a one-step route from $APP_USER to uid 0.
+# Every mutation below therefore runs AS $APP_USER (sudo -u ... -H), and each
+# destination is additionally skipped when it is a symlink.
 echo "==> Installing kiosk autostart for $APP_USER"
 chmod +x "$APP_DIR/deploy/kiosk/start-kiosk.sh"
 AUTOSTART_DIR="/home/$APP_USER/.config/autostart"
 sudo -u "$APP_USER" mkdir -p "$AUTOSTART_DIR"
-sed "s#^Exec=.*#Exec=$APP_DIR/deploy/kiosk/start-kiosk.sh#" \
-  "$APP_DIR/deploy/kiosk/smart-locker-kiosk.desktop" > "$AUTOSTART_DIR/smart-locker-kiosk.desktop"
-chown "$APP_USER:$APP_GROUP" "$AUTOSTART_DIR/smart-locker-kiosk.desktop"
+KIOSK_DESKTOP="smart-locker-kiosk.desktop"
+if [ ! -L "$AUTOSTART_DIR" ] && [ ! -L "$AUTOSTART_DIR/$KIOSK_DESKTOP" ]; then
+  # Rendered and written inside the user's own shell (the `>` is theirs, not
+  # root's), so a symlinked path can never redirect a privileged write.
+  sudo -u "$APP_USER" -H sh -c 'sed "s#^Exec=.*#Exec=$1#" "$2" > "$3"' _ \
+    "$APP_DIR/deploy/kiosk/start-kiosk.sh" \
+    "$APP_DIR/deploy/kiosk/smart-locker-kiosk.desktop" \
+    "$AUTOSTART_DIR/$KIOSK_DESKTOP"
+  sudo -u "$APP_USER" chmod 644 "$AUTOSTART_DIR/$KIOSK_DESKTOP"
+else
+  echo "    WARNING: $AUTOSTART_DIR/$KIOSK_DESKTOP is a symlink — refusing to write through it." >&2
+fi
+
+# --- 6b. Suppress the GNOME keyring in the kiosk session ---
+# The Pi auto-logs into the desktop without a password, so PAM never unlocks the
+# default login keyring (login.keyring). Anything that then reaches D-Bus for
+# org.freedesktop.secrets — Chromium's password store, libsecret consumers —
+# draws a modal "Unlock Login Keyring" password dialog over the kiosk, which
+# nobody can answer on a touch screen. Hide the three gnome-keyring autostart
+# components for this user (user-level XDG overrides win over /etc/xdg/autostart)
+# and delete any keyring file an earlier boot already created.
+# Same rule as Step 6: created as $APP_USER, skipped if the destination is a link.
+echo "==> Disabling GNOME keyring autostart for $APP_USER"
+if [ ! -L "$AUTOSTART_DIR" ]; then
+  for _keyring_desktop in gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop; do
+    _keyring_short="${_keyring_desktop#gnome-keyring-}"
+    _keyring_short="${_keyring_short%.desktop}"
+    if [ -L "$AUTOSTART_DIR/$_keyring_desktop" ]; then
+      echo "    WARNING: $AUTOSTART_DIR/$_keyring_desktop is a symlink — refusing to write through it." >&2
+      continue
+    fi
+    sudo -u "$APP_USER" -H sh -c 'umask 022; cat > "$1"' _ "$AUTOSTART_DIR/$_keyring_desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=GNOME Keyring: $_keyring_short
+Hidden=true
+X-GNOME-Autostart-enabled=false
+EOF
+    sudo -u "$APP_USER" chmod 644 "$AUTOSTART_DIR/$_keyring_desktop"
+  done
+else
+  echo "    WARNING: $AUTOSTART_DIR is a symlink — skipping the keyring overrides." >&2
+fi
+# Stale keyrings are deleted AS $APP_USER for the same reason: a keyrings path or
+# file turned into a link must never aim a root delete at another location.
+sudo -u "$APP_USER" rm -f "/home/$APP_USER/.local/share/keyrings/"*.keyring \
+      "/home/$APP_USER/.local/share/keyrings/default" 2>/dev/null || true
 
 # --- 7. Root-own the application tree; only runtime dirs are service-writable ---
 # The sudoers rule lets the service account run deploy/install/update.sh as root.
