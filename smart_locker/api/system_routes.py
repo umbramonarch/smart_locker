@@ -15,6 +15,7 @@
 
 import logging
 import os
+import threading
 import time
 from datetime import timezone
 from typing import Any
@@ -58,6 +59,13 @@ from smart_locker.sync import sync_status
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Serializes a clock-sync guard decision with the sync it authorizes, so a
+# truthful rewind cannot clear the forward-jump snapshot in the milliseconds
+# between another request's floor read and its `sudo date`. The service owns
+# `_time_sync_lock` for the clock state itself and never takes this lock, so
+# the two can never deadlock (this one is always acquired first).
+_lan_guard_lock = threading.Lock()
 
 
 @router.get("/dashboard")
@@ -161,22 +169,33 @@ def health() -> dict[str, Any]:
     }
 
 
-def _newest_transaction_epoch_seconds(db: Session) -> float:
-    """Return the newest recorded transaction time as epoch seconds.
+def _audit_floor_epoch_seconds(db: Session) -> float:
+    """Return the newest transaction that a truthful clock could have stamped.
+
+    Rows stamped later than the current effective clock are excluded: a
+    transaction cannot legitimately be newer than "now", so any such row was
+    written while a previous bad push had moved the clock into the future.
+    Ignoring them is what makes the bound non-ratcheting — the live audit
+    trail keeps those poisoned rows forever, and after the first correction a
+    repeat bad push would otherwise record one of them as its floor and pin
+    the appliance clock with no LAN way back. The same cutoff also covers a
+    partial rewind (2099 -> 2098) that clears the snapshot early.
 
     Args:
         db: Active database session for the request.
 
     Returns:
-        Epoch seconds of the newest ``TransactionLog.timestamp``, or 0.0 when
-        the log is empty (no backdating floor to enforce).
+        Epoch seconds of the newest trustworthy ``TransactionLog.timestamp``
+        at or before ``effective_now + DRIFT_THRESHOLD_SECONDS``, or 0.0 when
+        no row qualifies (no floor to enforce).
 
     Raises:
-        HTTPException: 503 when the timestamp cannot be read, so a caller this
-            process cannot verify never gets an unbounded clock write.
+        HTTPException: 503 when the audit trail cannot be read, so a caller
+            this process cannot verify never gets an unbounded clock write.
     """
+    cutoff = effective_now_epoch() + DRIFT_THRESHOLD_SECONDS
     try:
-        newest = TransactionRepository.get_newest_timestamp(db)
+        newest = TransactionRepository.get_newest_timestamp(db, not_after=cutoff)
     except Exception as exc:
         logger.warning("Clock sync refused: cannot read transaction history: %s", exc)
         raise HTTPException(
@@ -202,7 +221,7 @@ def _record_forward_jump_floor(db: Session) -> None:
         db: Active database session for the request.
     """
     try:
-        floor_epoch = _newest_transaction_epoch_seconds(db)
+        floor_epoch = _audit_floor_epoch_seconds(db)
     except HTTPException:
         logger.warning(
             "Clock sync: audit trail unreadable; forward jump accepted without "
@@ -219,16 +238,25 @@ def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
     the trust model is "the LAN keeps the appliance clock honest". Two cases:
 
     - **Forward jump** (the post-power-off direction, and the shape of a bad
-      push): accepted, but the newest transaction stamped *before* the jump is
-      remembered as the audit floor. Without that snapshot every truthful
+      push): accepted, but the newest *trustworthy* transaction is remembered
+      as the audit floor. Trustworthy means "at or before the clock as it
+      stands now", so rows mis-stamped by an earlier bad jump are skipped
+      instead of becoming the floor. Without that snapshot every truthful
       correction afterwards would be measured against rows the jumped clock
       mis-stamped, so a single phone set to 2099 plus one tap would ratchet
-      the appliance clock into the future with no LAN way back.
+      the appliance clock into the future with no LAN way back — and with
+      only the snapshot, a repeat push from a still-open dashboard tab would
+      re-poison the floor minutes after the first correction.
     - **Rewind**: refused (403) when it would land below the audit floor —
       either the pre-jump snapshot or, with no jump outstanding, the live
-      newest ``TransactionLog.timestamp``. Rows stamped before the clock was
-      jumped therefore stay protected, while rows stamped during the bad
-      window never block the correction itself.
+      trustworthy newest ``TransactionLog.timestamp``. Rows stamped before
+      the clock was jumped therefore stay protected, while rows stamped
+      during the bad window never block the correction itself.
+
+    The floor is also robust to a concurrent truthful rewind clearing the
+    snapshot while a forward push is being applied: every read recomputes the
+    trustworthy floor from the clock as it stands, so a missing snapshot
+    cannot pin a jumped clock.
 
     Args:
         epoch_ms: Client-supplied epoch in milliseconds.
@@ -248,7 +276,7 @@ def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
         return
     floor_epoch = get_lan_forward_floor_epoch()
     if floor_epoch is None:
-        floor_epoch = _newest_transaction_epoch_seconds(db)
+        floor_epoch = _audit_floor_epoch_seconds(db)
     if floor_epoch > 0.0 and proposed_epoch < floor_epoch:
         logger.warning(
             "Clock sync refused: LAN client tried to move the clock %.0f s "
@@ -262,6 +290,30 @@ def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
                 "clock earlier than the newest protected transaction."
             ),
         )
+
+
+def _apply_clock_sync(epoch_ms: int) -> dict[str, Any]:
+    """Apply one clock sync and retire the forward-jump snapshot on a rewind.
+
+    Args:
+        epoch_ms: Client-supplied epoch in milliseconds.
+
+    Returns:
+        dict: The ``sync_time_from_client`` result payload.
+
+    Raises:
+        HTTPException: 422 when the epoch fails the service sanity window.
+    """
+    try:
+        result = sync_time_from_client(epoch_ms)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if result.get("synced") and float(result.get("drift_seconds") or 0.0) < 0.0:
+        # A backward correction closes the bad window. The snapshot only ever
+        # holds rows stamped at or before a truthful clock, so retiring it
+        # cannot re-poison anything.
+        clear_lan_forward_floor()
+    return result
 
 
 @router.post("/api/system/time-sync")
@@ -287,11 +339,14 @@ def time_sync(
     that is how a stale post-power-off clock catches up — and a non-loopback
     rewind is refused only when it would land before the audit floor: the
     newest transaction stamped before the last forward jump, or the live
-    newest transaction when no jump is outstanding. A bad forward push
-    therefore cannot ratchet the clock, because the next truthful browser
-    pulls it back past rows the jumped clock mis-stamped. A backward
-    correction also clears that snapshot so the guard returns to the live
-    audit trail.
+    newest transaction when no jump is outstanding. Both reads ignore rows
+    stamped later than the current effective clock, because such a row can
+    only have been written while a previous bad push had moved the clock into
+    the future. A bad forward push therefore cannot ratchet the clock, not
+    even when the same dashboard tab repeats it after a correction: the next
+    truthful browser always pulls the clock back past rows the jumped clock
+    mis-stamped. A backward correction also drops that snapshot, so the guard
+    returns to the live (still cutoff-filtered) audit trail.
 
     Args:
         request: Incoming ASGI request (loopback check; not X-Forwarded-For).
@@ -308,17 +363,15 @@ def time_sync(
             a LAN client would rewind the clock below the audit floor; 503
             when that floor cannot be read.
     """
-    if not _is_loopback_request(request):
-        _bound_lan_clock_sync(body.epoch_ms, db)
-    try:
-        result = sync_time_from_client(body.epoch_ms)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Guard decision and the sync it authorizes run as one critical section:
+    # a concurrent truthful rewind must not drop the forward snapshot between
+    # another request's floor read and its applied jump. Loopback applies take
+    # the same lock because they can also retire the snapshot.
+    with _lan_guard_lock:
+        if not _is_loopback_request(request):
+            _bound_lan_clock_sync(body.epoch_ms, db)
+        result = _apply_clock_sync(body.epoch_ms)
     if result.get("synced"):
-        # A backward correction closes the bad window: the recorded pre-jump
-        # floor must stop shielding rows stamped with the jumped clock.
-        if float(result.get("drift_seconds") or 0.0) < 0.0:
-            clear_lan_forward_floor()
         _push_sse({"event": "device_updated", "time_synced": True})
     return result
 

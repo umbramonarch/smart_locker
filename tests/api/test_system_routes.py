@@ -51,6 +51,48 @@ def _seed_past_transaction(db_session, minutes_ago: int = 30):
     return txn
 
 
+def _seed_jumped_transaction(db_session, tag: str, slot: int):
+    """Borrow a new device, stamping the row with the current (jumped) clock.
+
+    Mirrors a real kiosk tap during a bad clock window: `TransactionLog`
+    defaults come from `domain.dates.utc_now` -> `time_sync.now_utc`, so the
+    row lands at whatever the appliance clock says right now.
+    """
+    user = UserRepository.create(
+        db_session,
+        display_name=f"Jumped Borrower {tag}",
+        uid_hmac=f"clock-jumped-hmac-{tag}",
+        encrypted_card_uid=f"clock-jumped-enc-{tag}",
+    )
+    device = DeviceRepository.create(
+        db_session,
+        name=f"Jumped Meter {tag}",
+        device_type="Multimeter",
+        pm_number=f"PM-CLOCK-JUMPED-{tag}",
+        locker_slot=slot,
+    )
+    DeviceRepository.borrow(db_session, device, user.id)
+    txn = TransactionRepository.log_borrow(
+        db_session, user_id=user.id, device_id=device.id
+    )
+    db_session.commit()
+    return txn
+
+
+def _synced_ok(client, epoch_ms: int):
+    """POST one clock sync and assert it was accepted and applied."""
+    resp = client.post("/api/system/time-sync", json={"epoch_ms": epoch_ms})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["synced"] is True
+    return body
+
+
+def _truthful_ms() -> int:
+    """The epoch a correct browser would post right now."""
+    return int(time.time() * 1000)
+
+
 class TestSystemTimeSyncRoute:
     """POST /api/system/time-sync — public browser clock sync endpoint."""
 
@@ -228,9 +270,9 @@ class TestSystemTimeSyncLanBackdatingBound:
     ):
         """A 2099 push plus a transaction stamped in that window still lets a truthful LAN sync recover.
 
-        Regression for review finding `system_routes.py:211`: the floor used to
-        be the live newest transaction, so the row written after the push
-        became the floor and every honest correction was 403 forever.
+        Covers review findings `system_routes.py:211` (the floor used to be the
+        live newest transaction) and `system_routes.py:205` (after the first
+        correction the next push used a mis-stamped row as its floor).
         """
         _seed_past_transaction(db_session)
         while not mock_context.sse_queue.empty():
@@ -245,50 +287,92 @@ class TestSystemTimeSyncLanBackdatingBound:
 
         # 2. A second push (2099 -> 2100) must not raise the recorded floor.
         worse_ms = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp() * 1000) - 1000
-        worse = lan_client.post("/api/system/time-sync", json={"epoch_ms": worse_ms})
-        assert worse.status_code == 200
-        assert worse.json()["synced"] is True
+        assert _synced_ok(lan_client, worse_ms)
 
         # 3. A borrow in that window stamps a TransactionLog row with the
-        #    jumped clock, which the old live-newest floor promoted to the
-        #    floor and thereby locked every honest correction out.
-        future_user = UserRepository.create(
-            db_session,
-            display_name="Future Borrower",
-            uid_hmac="clock-future-hmac",
-            encrypted_card_uid="clock-future-enc",
-        )
-        future_device = DeviceRepository.create(
-            db_session,
-            name="Future Meter",
-            device_type="Multimeter",
-            pm_number="PM-CLOCK-FUTURE",
-            locker_slot=3,
-        )
-        DeviceRepository.borrow(db_session, future_device, future_user.id)
-        future_txn = TransactionRepository.log_borrow(
-            db_session, user_id=future_user.id, device_id=future_device.id
-        )
-        db_session.commit()
-        assert future_txn.timestamp.year >= 2099
+        #    jumped clock, which a live-newest floor would promote to the
+        #    floor and thereby lock every honest correction out.
+        assert _seed_jumped_transaction(db_session, "A", slot=3).timestamp.year >= 2099
 
         # 4. A truthful browser pulls the clock back: 200, offset under 5 s.
-        good = lan_client.post(
-            "/api/system/time-sync", json={"epoch_ms": int(time.time() * 1000)}
-        )
-        assert good.status_code == 200
-        body = good.json()
-        assert body["synced"] is True
+        body = _synced_ok(lan_client, _truthful_ms())
         assert body["method"] == "memory_offset"
         assert abs(body["drift_seconds"]) > 86400
         assert abs(get_time_offset_seconds()) < 5.0
 
-        # 5. Recovered, the guard is back on the live audit trail: a rewind
-        # below the newest row (the 2099 one) is refused again.
+        # 5. Recovered, the guard is back on the trustworthy audit trail: a
+        # rewind below real history (the seeded T-30 min row) is still 403.
         after = lan_client.post(
             "/api/system/time-sync", json={"epoch_ms": MIN_VALID_EPOCH_MS}
         )
         assert after.status_code == 403
+        assert abs(get_time_offset_seconds()) < 5.0
+
+        # 6. The phone's still-open dashboard tab polls 2099 again. The
+        #    2099-stamped row from step 3 is now *newer than the clock*, so it
+        #    must never become this jump's floor (review `system_routes.py:205`)
+        #    and a truthful sync must still recover.
+        assert _synced_ok(lan_client, bad_ms)
+        assert get_time_offset_seconds() > 86400
+
+        second = _synced_ok(lan_client, _truthful_ms())
+        assert second["method"] == "memory_offset"
+        assert abs(second["drift_seconds"]) > 86400
+        assert abs(get_time_offset_seconds()) < 5.0
+
+    def test_two_bad_push_and_tap_cycles_keep_recovering(
+        self, lan_client, db_session
+    ):
+        """Two full push -> tap -> correction cycles each recover, so poisoned rows never become a floor.
+
+        Regression for review finding `system_routes.py:205`: with only the
+        pre-jump snapshot, the first correction cleared it and the *next* push
+        recorded the mis-stamped row as its floor, pinning the clock in the
+        future with no LAN way back.
+        """
+        _seed_past_transaction(db_session)
+        bad_ms = int(datetime(2099, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+        for cycle in ("A", "B"):
+            # Bad push, then a kiosk tap stamped with the jumped clock.
+            assert _synced_ok(lan_client, bad_ms)
+            jumped = _seed_jumped_transaction(db_session, cycle, slot=4)
+            assert jumped.timestamp.year >= 2099
+
+            # A truthful browser always gets the clock back.
+            corrected = _synced_ok(lan_client, _truthful_ms())
+            assert corrected["method"] == "memory_offset"
+            assert abs(corrected["drift_seconds"]) > 86400
+            assert abs(get_time_offset_seconds()) < 5.0
+
+            # Real history stays protected: a rewind below the seeded row is
+            # still refused while the clock is truthful.
+            refused = lan_client.post(
+                "/api/system/time-sync", json={"epoch_ms": MIN_VALID_EPOCH_MS}
+            )
+            assert refused.status_code == 403
+            assert abs(get_time_offset_seconds()) < 5.0
+
+    def test_repeated_fast_browser_after_a_correction_still_recovers(
+        self, lan_client, db_session
+    ):
+        """A browser that stays minutes fast cannot pin the clock after a correction cleared the snapshot."""
+        _seed_past_transaction(db_session)
+        fast_ms = int((time.time() + 240) * 1000)
+
+        # Fast push, a tap in that window, then the truthful correction.
+        assert _synced_ok(lan_client, fast_ms)
+        assert _seed_jumped_transaction(db_session, "FAST", slot=5).timestamp > (
+            datetime.now(timezone.utc) + timedelta(minutes=1)
+        )
+        corrected = _synced_ok(lan_client, _truthful_ms())
+        assert corrected["drift_seconds"] == pytest.approx(-240.0, abs=10.0)
+        assert abs(get_time_offset_seconds()) < 5.0
+
+        # The same fast browser posts again: still recoverable.
+        assert _synced_ok(lan_client, fast_ms)
+        again = _synced_ok(lan_client, _truthful_ms())
+        assert again["drift_seconds"] == pytest.approx(-240.0, abs=10.0)
         assert abs(get_time_offset_seconds()) < 5.0
 
     def test_forward_jump_from_a_fast_browser_is_pulled_back(
@@ -334,4 +418,20 @@ class TestDashboardFrontendTimeSyncWiring:
         assert "console.warn('Clock sync refused:'" in text
         assert "Clock sync refused — " in text
         assert "if (stampEl) stampEl.title = '';" in text
+
+    def test_dashboard_js_formats_non_string_error_detail(self):
+        """A 422 sends `detail` as a list, so the refusal text is flattened instead of `[object Object]`."""
+        js_path = REPO_ROOT / "smart_locker" / "frontend" / "dashboard.js"
+        text = js_path.read_text(encoding="utf-8")
+
+        assert "function clockSyncErrorText(body, status)" in text
+        assert "if (typeof detail === 'string' && detail.trim()) return detail.trim();" in text
+        assert "if (Array.isArray(detail))" in text
+        assert "return 'HTTP ' + status;" in text
+        # The refusal message must come from the formatter, never raw `detail`.
+        assert "const reason = clockSyncErrorText(err, res.status);" in text
+        assert "const reason = (err && err.detail)" not in text
+        # And the fetch body must be parsed as null (not {}) so the formatter
+        # can fall back cleanly on an empty/non-JSON body.
+        assert "const err = await res.json().catch(() => null);" in text
 

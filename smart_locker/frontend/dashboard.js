@@ -279,6 +279,36 @@ async function fetchDisplay() {
 
 
 /**
+ * Render a FastAPI error body as one short human-readable line.
+ *
+ * A handler-raised HTTPException sends `detail` as a string (403, 503), but a
+ * request-validation failure sends it as a list of objects, so interpolating
+ * `detail` directly would print `[object Object]`. Flatten either shape, and
+ * ignore anything else.
+ * @param {any} body - Parsed JSON response body (may be null/undefined).
+ * @param {number} status - HTTP status, used as the last-resort label.
+ * @returns {string} A message suitable for the console and the tooltip.
+ */
+function clockSyncErrorText(body, status) {
+  const detail = body && body.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        const msg = item && item.msg;
+        if (typeof msg !== 'string' || !msg) return '';
+        const loc = Array.isArray(item.loc) ? item.loc.filter((p) => p !== 'body').join('.') : '';
+        return loc ? loc + ': ' + msg : msg;
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join('; ');
+  }
+  return 'HTTP ' + status;
+}
+
+
+/**
  * Synchronize the offline Raspberry Pi appliance clock with the browser's
  * current epoch timestamp. If the server reports that a clock drift (> 5s)
  * was corrected (`synced: true`), immediately re-fetch the dashboard tables
@@ -297,8 +327,8 @@ async function syncServerClock() {
       body: JSON.stringify({ epoch_ms: Date.now(), iso: new Date().toISOString() }),
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      const reason = (err && err.detail) || ('HTTP ' + res.status);
+      const err = await res.json().catch(() => null);
+      const reason = clockSyncErrorText(err, res.status);
       console.warn('Clock sync refused:', reason);
       if (stampEl) stampEl.title = 'Clock sync refused — ' + reason;
       return;
