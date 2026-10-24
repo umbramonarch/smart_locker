@@ -282,16 +282,28 @@ async function fetchDisplay() {
  * Synchronize the offline Raspberry Pi appliance clock with the browser's
  * current epoch timestamp. If the server reports that a clock drift (> 5s)
  * was corrected (`synced: true`), immediately re-fetch the dashboard tables
- * so calibration badges and countdowns reflect the updated date.
+ * so calibration badges and countdowns reflect the updated date. A refused
+ * sync (403 when the target predates recorded history, 503 when the
+ * transaction log is unreadable) leaves the appliance clock untouched, so it
+ * is surfaced instead of dropped: an operator looking at a stale date needs
+ * to know why it stopped moving.
  */
 async function syncServerClock() {
+  const stampEl = document.getElementById('last-updated');
   try {
     const res = await fetch('/api/system/time-sync', {
       method: 'POST',
       headers: dashboardJsonHeaders(),
       body: JSON.stringify({ epoch_ms: Date.now(), iso: new Date().toISOString() }),
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const reason = (err && err.detail) || ('HTTP ' + res.status);
+      console.warn('Clock sync refused:', reason);
+      if (stampEl) stampEl.title = 'Clock sync refused — ' + reason;
+      return;
+    }
+    if (stampEl) stampEl.title = '';
     const data = await res.json().catch(() => ({}));
     if (data && data.synced) {
       lastInventoryStamp = '';

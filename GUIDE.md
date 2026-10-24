@@ -938,11 +938,17 @@ the in-memory clock offset) and re-fetches calibration badges when the date chan
 `sudo date` fails once (the sudoers drop-in is applied later, or the call times out), the
 in-memory offset covers Python but every later sync keeps retrying the OS clock until it
 succeeds, so no restart is needed after running `apply-sudoers.sh`. The endpoint is public
-but bounded: a LAN browser may never move the clock earlier than the newest recorded
-transaction (403) — after a power-off the Pi clock is behind, so a normal correction runs
-forward. A clock left *ahead* of real time can still be pulled back from the dashboard,
-because that target is later than the newest transaction; to move it before recorded
-activity, use the kiosk (loopback) or SSH `sudo date -s`. If
+but bounded: a LAN browser cannot rewind the clock below the **audit floor** — the newest
+transaction stamped *before* the last forward jump (403; after a power-off the Pi clock is
+behind, so a normal correction runs forward). Because rows written while the clock was
+wrong never become the floor, one bad push (a phone set to 2099, or a PC a few minutes
+fast) is undone by the next truthful dashboard poll instead of being pinned: the clock
+comes back and history stays ordered. A refused sync changes nothing and is reported in the
+browser console and the header label's tooltip. If every browser on the LAN agrees with the
+wrong clock, or the service restarted while the clock was still ahead (the pre-jump floor
+lives in memory), correct it from the Pi itself: SSH and `sudo date -s "<...>"` (or `curl`
+to `/api/system/time-sync`, which is loopback) — the kiosk UI never posts to this endpoint,
+so SSH is the real out-of-band path. If
 `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
 
@@ -1320,7 +1326,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/users/{user_id}/remove` | Soft-deactivate a user row (public; 409 on last active admin or outstanding borrowed devices) |
 | `POST` | `/api/dashboard/users/{user_id}/reactivate` | Reactivate a soft-deactivated user (public; 409 when an active user holds the same name) |
 | `DELETE` | `/api/dashboard/users/{user_id}` | Permanently delete a user row (also `POST /api/dashboard/users/{user_id}/delete`; public). Merges loans and transaction history into `reassign_to_user_id` or an active duplicate name, else returns borrowed devices to the locker and snapshots the name on transaction logs |
-| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public). A non-loopback caller cannot move the clock earlier than the newest transaction (403) |
+| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public). A non-loopback caller cannot rewind below the audit floor (newest transaction stamped before the last forward jump; 403) |
 | `GET` | `/api/events` | SSE stream — card-tap, auth, and session events (kiosk loopback only) |
 
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,

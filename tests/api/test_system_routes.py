@@ -180,7 +180,7 @@ class TestSystemTimeSyncRoute:
 
 
 class TestSystemTimeSyncLanBackdatingBound:
-    """POST /api/system/time-sync — non-loopback callers cannot rewind past recorded history."""
+    """POST /api/system/time-sync — the LAN bound protects history without ratcheting the clock."""
 
     def test_lan_backdate_below_newest_transaction_is_refused(
         self, lan_client, mock_context, db_session
@@ -195,7 +195,7 @@ class TestSystemTimeSyncLanBackdatingBound:
         )
 
         assert resp.status_code == 403
-        assert "newest recorded transaction" in resp.json()["detail"]
+        assert "newest protected transaction" in resp.json()["detail"]
         assert get_time_offset_seconds() == 0.0
         assert mock_context.sse_queue.empty()
 
@@ -223,28 +223,91 @@ class TestSystemTimeSyncLanBackdatingBound:
         assert body["synced"] is True
         assert body["method"] == "memory_offset"
 
-    def test_lan_can_pull_back_a_clock_left_ahead_of_recorded_history(
-        self, lan_client, db_session
+    def test_bad_forward_push_does_not_ratchet_the_clock(
+        self, lan_client, mock_context, db_session
     ):
-        """A clock pushed far ahead by a bad phone can be corrected from the LAN (target is after the newest transaction)."""
-        _seed_past_transaction(db_session)
+        """A 2099 push plus a transaction stamped in that window still lets a truthful LAN sync recover.
 
-        # A phone with a manually set date pushes the clock to 2099 (forward,
-        # accepted by the bound), and the offset fallback keeps track of it.
+        Regression for review finding `system_routes.py:211`: the floor used to
+        be the live newest transaction, so the row written after the push
+        became the floor and every honest correction was 403 forever.
+        """
+        _seed_past_transaction(db_session)
+        while not mock_context.sse_queue.empty():
+            mock_context.sse_queue.get_nowait()
+
+        # 1. A phone with a manually set date pushes the appliance clock to 2099.
         bad_ms = int(datetime(2099, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
         bad = lan_client.post("/api/system/time-sync", json={"epoch_ms": bad_ms})
         assert bad.status_code == 200
         assert bad.json()["synced"] is True
         assert get_time_offset_seconds() > 86400
 
-        # A truthful browser pulls the clock back: the proposed time is later
-        # than the newest transaction, so the bound allows the recovery.
-        good_ms = int(time.time() * 1000)
-        good = lan_client.post("/api/system/time-sync", json={"epoch_ms": good_ms})
+        # 2. A second push (2099 -> 2100) must not raise the recorded floor.
+        worse_ms = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp() * 1000) - 1000
+        worse = lan_client.post("/api/system/time-sync", json={"epoch_ms": worse_ms})
+        assert worse.status_code == 200
+        assert worse.json()["synced"] is True
 
+        # 3. A borrow in that window stamps a TransactionLog row with the
+        #    jumped clock, which the old live-newest floor promoted to the
+        #    floor and thereby locked every honest correction out.
+        future_user = UserRepository.create(
+            db_session,
+            display_name="Future Borrower",
+            uid_hmac="clock-future-hmac",
+            encrypted_card_uid="clock-future-enc",
+        )
+        future_device = DeviceRepository.create(
+            db_session,
+            name="Future Meter",
+            device_type="Multimeter",
+            pm_number="PM-CLOCK-FUTURE",
+            locker_slot=3,
+        )
+        DeviceRepository.borrow(db_session, future_device, future_user.id)
+        future_txn = TransactionRepository.log_borrow(
+            db_session, user_id=future_user.id, device_id=future_device.id
+        )
+        db_session.commit()
+        assert future_txn.timestamp.year >= 2099
+
+        # 4. A truthful browser pulls the clock back: 200, offset under 5 s.
+        good = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": int(time.time() * 1000)}
+        )
         assert good.status_code == 200
-        assert good.json()["synced"] is True
-        assert abs(good.json()["drift_seconds"]) > 86400
+        body = good.json()
+        assert body["synced"] is True
+        assert body["method"] == "memory_offset"
+        assert abs(body["drift_seconds"]) > 86400
+        assert abs(get_time_offset_seconds()) < 5.0
+
+        # 5. Recovered, the guard is back on the live audit trail: a rewind
+        # below the newest row (the 2099 one) is refused again.
+        after = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": MIN_VALID_EPOCH_MS}
+        )
+        assert after.status_code == 403
+        assert abs(get_time_offset_seconds()) < 5.0
+
+    def test_forward_jump_from_a_fast_browser_is_pulled_back(
+        self, lan_client, db_session
+    ):
+        """A browser a few minutes fast moves the clock, and a truthful browser then corrects it."""
+        _seed_past_transaction(db_session)
+
+        fast_ms = int((time.time() + 240) * 1000)
+        fast = lan_client.post("/api/system/time-sync", json={"epoch_ms": fast_ms})
+        assert fast.status_code == 200
+        assert fast.json()["synced"] is True
+        assert get_time_offset_seconds() == pytest.approx(240.0, abs=5.0)
+
+        honest = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": int(time.time() * 1000)}
+        )
+        assert honest.status_code == 200
+        assert honest.json()["drift_seconds"] == pytest.approx(-240.0, abs=5.0)
         assert abs(get_time_offset_seconds()) < 5.0
 
 
@@ -262,3 +325,13 @@ class TestDashboardFrontendTimeSyncWiring:
         assert "epoch_ms: Date.now()" in text
         assert "setInterval(syncServerClock, TIME_SYNC_MS);" in text
         assert "data && data.synced" in text
+
+    def test_dashboard_js_surfaces_a_refused_clock_sync(self):
+        """A 403/503 refusal is logged and exposed on the header label, not dropped silently."""
+        js_path = REPO_ROOT / "smart_locker" / "frontend" / "dashboard.js"
+        text = js_path.read_text(encoding="utf-8")
+
+        assert "console.warn('Clock sync refused:'" in text
+        assert "Clock sync refused — " in text
+        assert "if (stampEl) stampEl.title = '';" in text
+

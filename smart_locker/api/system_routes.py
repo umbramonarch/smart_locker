@@ -8,8 +8,9 @@
 #        config.settings getters (os.environ). The dev endpoints are inert
 #        (404) unless the fake reader is running. /api/system/time-sync is
 #        public by design (the RTC-less Pi has no other clock source) but a
-#        non-loopback caller may never move the clock back past the newest
-#        recorded transaction — see docs/adr/0008-dashboard-auth-model.md.
+#        non-loopback caller may not rewind past the audit floor — the newest
+#        transaction stamped before the last forward LAN jump, or the live
+#        newest transaction. See docs/adr/0008-dashboard-auth-model.md.
 # =============================================================================
 
 import logging
@@ -46,7 +47,10 @@ from smart_locker.database.repositories import TransactionRepository
 from smart_locker.nfc.factory import fake_reader_enabled
 from smart_locker.services.time_sync import (
     DRIFT_THRESHOLD_SECONDS,
-    get_time_offset_seconds,
+    clear_lan_forward_floor,
+    effective_now_epoch,
+    get_lan_forward_floor_epoch,
+    note_lan_forward_jump,
     sync_time_from_client,
 )
 from smart_locker.sync import sync_status
@@ -186,39 +190,76 @@ def _newest_transaction_epoch_seconds(db: Session) -> float:
     return newest.timestamp()
 
 
-def _refuse_lan_backdating(epoch_ms: int, newest_epoch_seconds: float) -> None:
-    """Refuse a non-loopback clock sync that would rewind past recorded history.
+def _record_forward_jump_floor(db: Session) -> None:
+    """Snapshot the pre-jump audit floor that a forward LAN jump must not erase.
 
-    Forward corrections are always allowed: the RTC-less Pi restores a stale,
-    *earlier* time from ``fake-hwclock`` after a power-off, so a legitimate
-    dashboard sync runs forward. The dangerous case is a rewind below the
-    newest transaction (a phone with a manually set date posting 2025-01-01),
-    which would backdate new loans and make every overdue unit read
-    ``ok``/``due_soon``; that stays kiosk-local (loopback) or SSH-only.
+    The forward direction is the post-power-off repair path, so an unreadable
+    audit trail must not 503 it: the snapshot degrades to "no floor" (0.0) and
+    the guard returns to the live audit trail after the next backward
+    correction, rather than leaving the appliance clock uncorrectable.
+
+    Args:
+        db: Active database session for the request.
+    """
+    try:
+        floor_epoch = _newest_transaction_epoch_seconds(db)
+    except HTTPException:
+        logger.warning(
+            "Clock sync: audit trail unreadable; forward jump accepted without "
+            "a pre-jump floor."
+        )
+        floor_epoch = 0.0
+    note_lan_forward_jump(floor_epoch)
+
+
+def _bound_lan_clock_sync(epoch_ms: int, db: Session) -> None:
+    """Bound a non-loopback clock sync: allow forward jumps, gate rewinds.
+
+    The route is public because the RTC-less Pi has no other clock source, so
+    the trust model is "the LAN keeps the appliance clock honest". Two cases:
+
+    - **Forward jump** (the post-power-off direction, and the shape of a bad
+      push): accepted, but the newest transaction stamped *before* the jump is
+      remembered as the audit floor. Without that snapshot every truthful
+      correction afterwards would be measured against rows the jumped clock
+      mis-stamped, so a single phone set to 2099 plus one tap would ratchet
+      the appliance clock into the future with no LAN way back.
+    - **Rewind**: refused (403) when it would land below the audit floor —
+      either the pre-jump snapshot or, with no jump outstanding, the live
+      newest ``TransactionLog.timestamp``. Rows stamped before the clock was
+      jumped therefore stay protected, while rows stamped during the bad
+      window never block the correction itself.
 
     Args:
         epoch_ms: Client-supplied epoch in milliseconds.
-        newest_epoch_seconds: Floor from the transaction log (0.0 = no floor).
+        db: Active database session used for the audit-trail floor.
 
     Raises:
-        HTTPException: 403 when the request would push the effective clock
-            earlier than the newest recorded transaction.
+        HTTPException: 403 for a refused rewind; 503 when the floor is
+            unreadable.
     """
     proposed_epoch = epoch_ms / 1000.0
-    effective_now = time.time() + get_time_offset_seconds()
+    effective_now = effective_now_epoch()
+    if proposed_epoch > effective_now + DRIFT_THRESHOLD_SECONDS:
+        # Forward jump: freeze the pre-jump audit floor exactly once per chain.
+        _record_forward_jump_floor(db)
+        return
     if proposed_epoch >= effective_now - DRIFT_THRESHOLD_SECONDS:
         return
-    if newest_epoch_seconds > 0.0 and proposed_epoch < newest_epoch_seconds:
+    floor_epoch = get_lan_forward_floor_epoch()
+    if floor_epoch is None:
+        floor_epoch = _newest_transaction_epoch_seconds(db)
+    if floor_epoch > 0.0 and proposed_epoch < floor_epoch:
         logger.warning(
-            "Clock sync refused: LAN client tried to backdate the clock below "
-            "the newest transaction (%.0f s early).",
-            newest_epoch_seconds - proposed_epoch,
+            "Clock sync refused: LAN client tried to move the clock %.0f s "
+            "before the audit floor (newest protected transaction).",
+            floor_epoch - proposed_epoch,
         )
         raise HTTPException(
             status_code=403,
             detail=(
                 "Clock sync refused: a LAN browser cannot move the appliance "
-                "clock earlier than the newest recorded transaction."
+                "clock earlier than the newest protected transaction."
             ),
         )
 
@@ -241,10 +282,16 @@ def time_sync(
     ``device_updated`` SSE nudge is broadcast so open kiosk screens refresh
     their calibration badges immediately.
 
-    The route is public because the appliance has no other clock source, but
-    it is bounded: a non-loopback caller may not move the effective clock
-    earlier than the newest ``TransactionLog`` timestamp (ADR 0008). Forward
-    corrections — the post-power-off case — are always accepted.
+    The route is public because the appliance has no other clock source, so
+    the LAN is also the repair path (ADR 0008). Forward jumps are accepted —
+    that is how a stale post-power-off clock catches up — and a non-loopback
+    rewind is refused only when it would land before the audit floor: the
+    newest transaction stamped before the last forward jump, or the live
+    newest transaction when no jump is outstanding. A bad forward push
+    therefore cannot ratchet the clock, because the next truthful browser
+    pulls it back past rows the jumped clock mis-stamped. A backward
+    correction also clears that snapshot so the guard returns to the live
+    audit trail.
 
     Args:
         request: Incoming ASGI request (loopback check; not X-Forwarded-For).
@@ -258,16 +305,20 @@ def time_sync(
 
     Raises:
         HTTPException: 422 when ``epoch_ms`` fails the sanity window; 403 when
-            a LAN client would backdate the clock below the newest recorded
-            transaction; 503 when that floor cannot be read.
+            a LAN client would rewind the clock below the audit floor; 503
+            when that floor cannot be read.
     """
     if not _is_loopback_request(request):
-        _refuse_lan_backdating(body.epoch_ms, _newest_transaction_epoch_seconds(db))
+        _bound_lan_clock_sync(body.epoch_ms, db)
     try:
         result = sync_time_from_client(body.epoch_ms)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if result.get("synced"):
+        # A backward correction closes the bad window: the recorded pre-jump
+        # floor must stop shielding rows stamped with the jumped clock.
+        if float(result.get("drift_seconds") or 0.0) < 0.0:
+            clear_lan_forward_floor()
         _push_sse({"event": "device_updated", "time_synced": True})
     return result
 

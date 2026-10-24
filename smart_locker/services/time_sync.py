@@ -21,7 +21,9 @@ Notes: The Pi has no battery-backed RTC and no NTP (isolated LAN), so after
        is non-zero and the raw OS drift still exceeds the threshold, every
        further sync retries the OS clock and clears the offset on success, so
        applying the sudoers drop-in on a running Pi heals it without a
-       service restart.
+       service restart. The forward-jump floor below is API bookkeeping for
+       the LAN backdating bound (api/system_routes.py), kept here so one lock
+       owns every piece of in-memory clock state.
 """
 
 import logging
@@ -53,6 +55,15 @@ _ORIG_SUBPROCESS_RUN = subprocess.run
 
 _time_sync_lock = threading.Lock()
 _time_offset_seconds: float = 0.0
+
+# Newest recorded transaction (epoch seconds) that existed just before the
+# last accepted FORWARD jump from a non-loopback caller, or None when no jump
+# has been accepted since the last correction. The LAN backdating bound reads
+# this instead of the live audit trail so rows stamped with a jumped clock
+# cannot ratchet the clock into the future: one bad push (a phone set to
+# 2099) plus one tap would otherwise make every truthful correction look like
+# backdating. Managed through note/gather/clear below, never directly.
+_lan_forward_floor_epoch: float | None = None
 
 
 def now_utc() -> datetime:
@@ -87,10 +98,69 @@ def get_time_offset_seconds() -> float:
 
 
 def reset_time_offset() -> None:
-    """Reset the in-memory fallback offset to 0.0 (thread-safe)."""
-    global _time_offset_seconds
+    """Reset every in-memory clock state: the fallback offset and the LAN floor.
+
+    Used on shutdown/test boundaries. Clearing the forward-jump floor returns
+    the LAN backdating bound to the live audit trail.
+    """
+    global _time_offset_seconds, _lan_forward_floor_epoch
     with _time_sync_lock:
         _time_offset_seconds = 0.0
+        _lan_forward_floor_epoch = None
+
+
+def effective_now_epoch() -> float:
+    """Return the offset-corrected current time as epoch seconds.
+
+    Reads the fallback offset under ``_time_sync_lock`` so a concurrent
+    ``sync_time_from_client`` cannot produce a half-applied offset. The lock
+    is only held for the read; a sync in flight (including its 3 s sudo
+    timeout) is not waited on twice.
+
+    Returns:
+        float: ``time.time()`` plus the in-memory fallback offset.
+    """
+    with _time_sync_lock:
+        return time.time() + _time_offset_seconds
+
+
+def get_lan_forward_floor_epoch() -> float | None:
+    """Return the audit floor recorded before the last forward LAN jump.
+
+    Returns:
+        float | None: Newest transaction time (epoch seconds) that existed
+        before the last accepted non-loopback forward jump, or None when no
+        jump is outstanding (the live audit trail is authoritative).
+    """
+    with _time_sync_lock:
+        return _lan_forward_floor_epoch
+
+
+def note_lan_forward_jump(pre_jump_floor_epoch: float) -> None:
+    """Remember the audit floor that predates a forward LAN clock jump.
+
+    Only the first jump in a chain is recorded, so jumping 2099 -> 2100
+    cannot raise the floor over the rows the first jump already mis-stamped.
+
+    Args:
+        pre_jump_floor_epoch: Newest transaction time (epoch seconds) read
+            before the jump; 0.0 when the audit trail was empty.
+    """
+    global _lan_forward_floor_epoch
+    with _time_sync_lock:
+        if _lan_forward_floor_epoch is None:
+            _lan_forward_floor_epoch = pre_jump_floor_epoch
+
+
+def clear_lan_forward_floor() -> None:
+    """Drop the recorded forward-jump floor after the clock is corrected.
+
+    Called once a backward correction is applied, so the bound reverts to the
+    live audit trail (including any rows stamped during the bad window).
+    """
+    global _lan_forward_floor_epoch
+    with _time_sync_lock:
+        _lan_forward_floor_epoch = None
 
 
 def _try_set_system_clock(epoch_seconds: int) -> bool:
