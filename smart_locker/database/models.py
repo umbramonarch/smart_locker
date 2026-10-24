@@ -113,7 +113,9 @@ class User(Base):
         back_populates="current_borrower"
     )
     transactions: Mapped[list["TransactionLog"]] = relationship(
-        back_populates="user", foreign_keys="[TransactionLog.user_id]"
+        back_populates="user",
+        foreign_keys="[TransactionLog.user_id]",
+        passive_deletes=True,
     )
 
     __table_args__ = (Index("ix_users_uid_hmac", "uid_hmac", unique=True),)
@@ -221,8 +223,8 @@ class TransactionLog(Base):
     __tablename__ = "transaction_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id"), nullable=False
+    user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     device_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("devices.id"), nullable=False
@@ -236,12 +238,17 @@ class TransactionLog(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # For admin returns: the admin who performed the return on behalf of the borrower
     performed_by_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("users.id"), nullable=True
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    user_name_snapshot: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
     )
 
     # Relationships
-    user: Mapped[User] = relationship(
+    user: Mapped[User | None] = relationship(
         back_populates="transactions", foreign_keys=[user_id]
     )
     performed_by: Mapped[User | None] = relationship(foreign_keys=[performed_by_id])
     device: Mapped[Device] = relationship(back_populates="transactions")
+
+    __table_args__ = (Index("ix_transaction_logs_timestamp", "timestamp"),)

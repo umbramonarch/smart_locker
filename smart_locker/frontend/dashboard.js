@@ -857,17 +857,24 @@ async function fetchAdminTables() {
 function renderAdminOverlay() {
   const usersBody = document.getElementById('admin-users-tbody');
   if (usersBody) {
-    usersBody.innerHTML = usersData.filter(u => u.is_active).map(u => {
+    // Show every row (active, pending-card, and soft-deactivated); sort
+    // active users first while preserving their relative order.
+    const sortedUsers = [...usersData].sort((a, b) => Number(!!b.is_active) - Number(!!a.is_active));
+    usersBody.innerHTML = sortedUsers.map(u => {
       const cardBadge = `<span class="user-card-badge ${u.has_card === false ? 'pending' : 'enrolled'}">${u.has_card === false ? 'Pending Card' : 'Card Enrolled'}</span>`;
+      const statusBadge = u.is_active ? '' : '<span class="user-card-badge inactive">Inactive</span>';
       const loanBadge = (u.borrowed_count || 0) > 0
         ? `<span class="user-loan-badge">${u.borrowed_count} borrowed</span>`
         : '';
       const bindCard = u.has_card === false
-        ? `<button type="button" class="admin-tag-btn admin-tag-bind" data-bind-user-name="${esc(u.display_name)}">Bind card</button>`
+        ? `<button type="button" class="admin-tag-btn admin-tag-bind" data-bind-user-name="${esc(u.display_name)}" data-bind-user-id="${u.id}" data-bind-user-active="${u.is_active ? '1' : '0'}">Bind card</button>`
         : '';
+      const activeToggle = u.is_active
+        ? `<button type="button" class="admin-tag-btn admin-user-remove" data-remove-id="${u.id}" data-remove-name="${esc(u.display_name)}">Deactivate</button>`
+        : `<button type="button" class="admin-tag-btn admin-user-reactivate" data-reactivate-id="${u.id}" data-reactivate-name="${esc(u.display_name)}">Reactivate</button>`;
       return `
-      <tr>
-        <td>${esc(u.display_name)}${cardBadge}${loanBadge}</td>
+      <tr class="${u.is_active ? '' : 'user-row-inactive'}">
+        <td>${esc(u.display_name)}${cardBadge}${statusBadge}${loanBadge}</td>
         <td>
           <div class="user-role-controls">
             <select class="user-role-select" data-role-id="${u.id}">
@@ -883,7 +890,8 @@ function renderAdminOverlay() {
           <div class="admin-user-actions">
             ${bindCard}
             <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
-            <button type="button" class="admin-tag-btn admin-user-remove" data-remove-id="${u.id}" data-remove-name="${esc(u.display_name)}">Remove</button>
+            ${activeToggle}
+            <button type="button" class="admin-tag-btn admin-user-delete" data-delete-user-id="${u.id}" data-delete-user-name="${esc(u.display_name)}">Delete</button>
           </div>
         </td>
       </tr>
@@ -1157,6 +1165,73 @@ async function removeUser(userId, name, btn) {
 }
 
 
+/**
+ * Reactivate a soft-deactivated user row. Failures keep the row inactive.
+ * @param {number} userId
+ * @param {string} name
+ * @param {HTMLButtonElement} btn
+ */
+async function reactivateUser(userId, name, btn) {
+  const status = document.getElementById('admin-users-status');
+  if (status) status.textContent = '';
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/dashboard/users/${userId}/reactivate`, { method: 'POST' });
+    if (!res.ok) {
+      let detail = 'Could not reactivate user.';
+      try {
+        const body = await res.json();
+        if (body && body.detail) detail = String(body.detail);
+      } catch (_) { /* keep default */ }
+      if (status) status.textContent = detail;
+      return;
+    }
+    if (status) status.textContent = `${name} reactivated.`;
+    await Promise.all([fetchAdminTables(), fetchTables(), fetchOwners()]);
+  } catch (_) {
+    if (status) status.textContent = 'Could not reactivate user.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+
+/**
+ * Permanently delete a user row after explicit confirmation. Any devices
+ * assigned to the row are unlinked or merged server-side; failures keep it.
+ * @param {number} userId
+ * @param {string} name
+ * @param {HTMLButtonElement} btn
+ */
+async function deleteUserPermanently(userId, name, btn) {
+  const status = document.getElementById('admin-users-status');
+  if (!window.confirm(`Permanently delete user '${name}' from the database? Any devices assigned to this row will be unlinked or merged.`)) return;
+  if (status) status.textContent = '';
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/dashboard/users/${userId}/delete`, {
+      method: 'POST',
+      headers: dashboardJsonHeaders(),
+    });
+    if (!res.ok) {
+      let detail = 'Could not delete user.';
+      try {
+        const body = await res.json();
+        if (body && body.detail) detail = String(body.detail);
+      } catch (_) { /* keep default */ }
+      if (status) status.textContent = detail;
+      return;
+    }
+    if (status) status.textContent = `${name} permanently deleted.`;
+    await Promise.all([fetchAdminTables(), fetchTables(), fetchOwners()]);
+  } catch (_) {
+    if (status) status.textContent = 'Could not delete user.';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+
 /** Poll timer for a dashboard-armed user card enrollment window. */
 let userBindPollTimer = 0;
 
@@ -1168,14 +1243,29 @@ let userBindPollTimer = 0;
  * resolves so the outcome is visible without leaving the overlay.
  *
  * @param {string} displayName - Display name of the cardless user.
+ * @param {number|null} [userId] - User id, when known (used to reactivate).
+ * @param {boolean} [isActive] - False when the row is soft-deactivated.
  * @returns {Promise<void>}
  */
-async function armUserCardBind(displayName) {
+async function armUserCardBind(displayName, userId, isActive) {
   const status = document.getElementById('admin-users-status');
   if (!displayName) return;
   clearTimeout(userBindPollTimer);
   if (status) status.textContent = '';
   try {
+    // A soft-deactivated cardless row must be active before registration.
+    if (userId != null && isActive === false) {
+      const reactivateRes = await fetch(`/api/dashboard/users/${userId}/reactivate`, { method: 'POST' });
+      if (!reactivateRes.ok) {
+        let detail = 'Could not reactivate user.';
+        try {
+          const body = await reactivateRes.json();
+          if (body && body.detail) detail = String(body.detail);
+        } catch (_) { /* keep default */ }
+        if (status) status.textContent = detail;
+        return;
+      }
+    }
     const res = await fetch('/api/dashboard/users/register', {
       method: 'POST',
       headers: dashboardJsonHeaders(),
@@ -1294,8 +1384,16 @@ function initEvents() {
     const removeBtn = e.target.closest('[data-remove-id]');
     if (removeBtn) removeUser(Number(removeBtn.dataset.removeId),
                               removeBtn.dataset.removeName || 'user', removeBtn);
+    const reactivateBtn = e.target.closest('[data-reactivate-id]');
+    if (reactivateBtn) reactivateUser(Number(reactivateBtn.dataset.reactivateId),
+                                       reactivateBtn.dataset.reactivateName || 'user', reactivateBtn);
+    const deleteUserBtn = e.target.closest('[data-delete-user-id]');
+    if (deleteUserBtn) deleteUserPermanently(Number(deleteUserBtn.dataset.deleteUserId),
+                                             deleteUserBtn.dataset.deleteUserName || 'user', deleteUserBtn);
     const bindUserBtn = e.target.closest('[data-bind-user-name]');
-    if (bindUserBtn) armUserCardBind(bindUserBtn.dataset.bindUserName || '');
+    if (bindUserBtn) armUserCardBind(bindUserBtn.dataset.bindUserName || '',
+                                     bindUserBtn.dataset.bindUserId ? Number(bindUserBtn.dataset.bindUserId) : null,
+                                     bindUserBtn.dataset.bindUserActive !== '0');
   });
 
   const cancel = document.getElementById('owner-cancel');

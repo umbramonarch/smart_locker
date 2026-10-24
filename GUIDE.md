@@ -924,9 +924,10 @@ user when needed and logging borrow/return transactions) and mirrored to Excel `
 writes Excel directly; share down errors the Inventory tab only. **Locker** shows SQLite
 slot/status/borrower (both slot and borrower cells are clickable) plus Tagged / No tag,
 and **Display** shows what the Riverdi is displaying (view only). Kiosk colours, desktop
-cursor and scroll. Tap the dashboard clock **5× within 8 s** to open registered users
-(showing Card Enrolled / Pending Card badges, borrowed count, per-row **Rename**, and
-inline **Bind card**), the last 500 transactions, and NFC unbind / arm-bind / owner edit
+cursor and scroll. Tap the dashboard clock **5× within 8 s** to open all registered users
+(showing Card Enrolled / Pending Card / Inactive badges, borrowed count, per-row
+**Rename**, **Role**, **Bind card**, **Deactivate** / **Reactivate**, and permanent
+**Delete**), the last 500 transactions, and NFC unbind / arm-bind / owner edit
 in the client. Tag binds still complete at the kiosk: tap the sticker on the
 locker reader. If `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
@@ -1298,6 +1299,11 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/kiosk/display` | Kiosk heartbeat of the current screen |
 | `GET` | `/api/dashboard/transactions` | Transaction history, last 500 (public) |
 | `GET` | `/api/dashboard/users` | Registered-users list (public) |
+| `POST` | `/api/dashboard/users/{user_id}/name` | Rename a user (public; trims 1..100 chars, duplicate names 409, Excel Location updates on write-back) |
+| `POST` | `/api/dashboard/users/{user_id}/role` | Set a user's role to `admin`/`user` (public; demoting the last active admin is 409) |
+| `POST` | `/api/dashboard/users/{user_id}/remove` | Soft-deactivate a user row (public; 409 on last active admin or outstanding borrowed devices) |
+| `POST` | `/api/dashboard/users/{user_id}/reactivate` | Reactivate a soft-deactivated user (public; 409 when an active user holds the same name) |
+| `DELETE` | `/api/dashboard/users/{user_id}` | Permanently delete a user row (also `POST /api/dashboard/users/{user_id}/delete`; public). Merges loans and transaction history into `reassign_to_user_id` or an active duplicate name, else returns borrowed devices to the locker and snapshots the name on transaction logs |
 | `GET` | `/api/events` | SSE stream — card-tap, auth, and session events (kiosk loopback only) |
 
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,

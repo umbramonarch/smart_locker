@@ -14,7 +14,7 @@ import logging
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import smart_locker.api.app_context as ctx_module
@@ -39,6 +39,7 @@ from smart_locker.api.schemas import (
     OwnerEditBody,
     SetSlotRequest,
     TagActionBody,
+    UserDeleteBody,
     UserRegisterBody,
     UserRenameBody,
     UserRoleBody,
@@ -62,6 +63,7 @@ from smart_locker.services.user_service import (
     ActiveLoanExists,
     DuplicateDisplayName,
     InvalidDisplayName,
+    InvalidReassignTarget,
     LastActiveAdmin,
     UserNotFound,
     UserService,
@@ -449,7 +451,7 @@ def dashboard_transactions(db: Session = Depends(get_db)) -> list[dict[str, Any]
     for t in transactions:
         result.append({
             "timestamp": t.timestamp.strftime("%Y-%m-%d %H:%M:%S") if t.timestamp else None,
-            "user_name": t.user.display_name if t.user else "",
+            "user_name": t.user.display_name if t.user else (t.user_name_snapshot or ""),
             "device_name": t.device.name if t.device else "",
             "transaction_type": t.transaction_type.value,
             "performed_by": t.performed_by.display_name if t.performed_by else "",
@@ -629,6 +631,147 @@ def dashboard_remove_user(
 
     logger.info("Dashboard removed user id=%d.", user_id)
     return {"ok": True, "id": user_id, "removed": True}
+
+
+@router.post("/api/dashboard/users/{user_id}/reactivate")
+def dashboard_reactivate_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reactivate one soft-removed user (public dashboard).
+
+    Sets ``is_active=True`` unless another active user already holds the same
+    display name. Already-active is an idempotent 200.
+
+    Args:
+        user_id: Primary key of the user.
+        db: Active database session (injected by ``get_db``).
+
+    Returns:
+        dict: ``ok``, ``id``, ``reactivated``, ``is_active``.
+
+    Raises:
+        HTTPException: 404 unknown id; 409 duplicate active display name.
+    """
+    try:
+        changed = UserService.reactivate_user(db, user_id)
+    except UserNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except DuplicateDisplayName as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+    if changed:
+        logger.info("Dashboard reactivated user id=%d.", user_id)
+    return {
+        "ok": True,
+        "id": user_id,
+        "reactivated": changed,
+        "is_active": True,
+    }
+
+
+def _apply_user_delete_context_effects(
+    user_id: int, outcome: dict[str, Any]
+) -> None:
+    """Update live kiosk session, pending registration, and SSE after delete.
+
+    A matching dashboard-armed registration window (same display name, no
+    reassignment target) is cancelled and its pollable enrollment status is
+    flipped to ``cancelled`` so the dashboard stops offering the window.
+    """
+    ctx = ctx_module.context
+    if ctx is None:
+        return
+
+    active = ctx.session_mgr.current_session
+    if active is not None and active.user.id == user_id:
+        _end_kiosk_session(sse_reason="user_deleted")
+
+    with pending_state_lock:
+        pending = ctx.pending_registration
+        if (
+            pending is not None
+            and pending.display_name.lower()
+            == outcome["display_name"].lower()
+            and outcome["reassigned_to_user_id"] is None
+        ):
+            assign_pending_registration(ctx, None)
+            if pending.from_dashboard and pending.enrollment_id:
+                ctx.dashboard_enrollment_status = {
+                    "enrollment_id": pending.enrollment_id,
+                    "state": "cancelled",
+                    "message": "Registration cancelled.",
+                }
+
+    for dev_info in outcome["affected_devices"]:
+        ctx.broadcast_sse(
+            {
+                "event": "device_updated",
+                "device_id": dev_info["device_id"],
+                "pm_number": dev_info["pm_number"],
+                "status": dev_info["status"],
+                "owner": dev_info["owner"],
+            }
+        )
+
+
+@router.delete("/api/dashboard/users/{user_id}")
+@router.post("/api/dashboard/users/{user_id}/delete")
+def dashboard_delete_user(
+    user_id: int,
+    body: UserDeleteBody | None = Body(default=None),
+    reassign_to_user_id: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Permanently delete one user row (public dashboard).
+
+    Merges loans and transaction history into an explicit or duplicate-name
+    surviving user when present, or returns borrowed devices to the locker
+    and snapshots the user's display name on transaction logs before deleting
+    the ``users`` row.
+
+    Args:
+        user_id: Primary key of the user to delete.
+        body: Optional JSON body carrying ``reassign_to_user_id``.
+        reassign_to_user_id: Optional query parameter fallback for target ID.
+        db: Active database session (injected by ``get_db``).
+
+    Returns:
+        dict: ``ok``, ``id``, ``deleted``, ``reassigned_to_user_id``.
+
+    Raises:
+        HTTPException: 400 invalid reassignment target; 404 unknown user or
+            target; 409 last active admin.
+    """
+    target_id = (
+        body.reassign_to_user_id
+        if (body is not None and body.reassign_to_user_id is not None)
+        else reassign_to_user_id
+    )
+    try:
+        outcome = UserService.delete_user_permanently(
+            db, user_id, reassign_to_user_id=target_id
+        )
+    except UserNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except LastActiveAdmin as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except InvalidReassignTarget as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    _apply_user_delete_context_effects(user_id, outcome)
+    logger.info(
+        "Dashboard permanently deleted user id=%d ('%s', reassigned_to=%s).",
+        user_id,
+        outcome["display_name"],
+        outcome["reassigned_to_user_id"],
+    )
+    return {
+        "ok": True,
+        "id": user_id,
+        "deleted": True,
+        "reassigned_to_user_id": outcome["reassigned_to_user_id"],
+    }
 
 
 @router.post("/api/dashboard/users/register")

@@ -14,16 +14,18 @@ Notes: The encryption and HMAC keys are injected at construction time. Only
 import logging
 import threading
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.orm import Session
 
-from smart_locker.database.models import User, UserRole
+from smart_locker.database.models import DeviceStatus, User, UserRole
 from smart_locker.database.repositories import (
     DeviceRepository,
     RegistrantRepository,
+    TransactionRepository,
     UserRepository,
 )
-from smart_locker.security.encryption import encrypt, decrypt
+from smart_locker.security.encryption import decrypt, encrypt
 from smart_locker.security.hashing import compute_uid_hmac
 from smart_locker.services.locker_service import USER_STATE_LOCK
 
@@ -59,6 +61,10 @@ class LastActiveAdmin(UserServiceError):
 
 class ActiveLoanExists(UserServiceError):
     """The user still holds a borrowed device."""
+
+
+class InvalidReassignTarget(UserServiceError):
+    """Reassignment target is invalid (for example, same as the deleted user)."""
 
 
 def _commit_or_rollback(session: Session) -> None:
@@ -380,6 +386,7 @@ class UserService:
             )
 
         user.display_name = name
+        TransactionRepository.update_user_name_snapshot(session, user_id, name)
         _commit_or_rollback(session)
 
         from smart_locker.sync.location_writeback import schedule_write_location
@@ -466,3 +473,201 @@ class UserService:
             user.is_active = False
             _commit_or_rollback(session)
             return True
+
+    @staticmethod
+    def reactivate_user(session: Session, user_id: int) -> bool:
+        """Reactivate a soft-removed user (``is_active=True``).
+
+        Args:
+            session: Active database session.
+            user_id: Primary key of the user.
+
+        Returns:
+            True if the user was reactivated, False if already active.
+
+        Raises:
+            UserNotFound: No user has this ID.
+            DuplicateDisplayName: Another active user holds the same name.
+        """
+        with _admin_user_lock, USER_STATE_LOCK:
+            user = UserRepository.find_by_id(session, user_id)
+            if user is None:
+                raise UserNotFound("User not found.")
+
+            if user.is_active:
+                return False
+
+            other = UserRepository.find_other_by_display_name(
+                session, user.display_name, user_id
+            )
+            if other is not None and other.is_active:
+                raise DuplicateDisplayName(
+                    f"The name '{user.display_name}' is already used by another active user."
+                )
+
+            user.is_active = True
+            _commit_or_rollback(session)
+            return True
+
+    @staticmethod
+    def _resolve_reassign_target(
+        session: Session,
+        user: User,
+        reassign_to_user_id: int | None,
+    ) -> User | None:
+        """Resolve explicit or duplicate-name reassignment target user.
+
+        Explicit targets must exist and be active. The automatic duplicate-
+        name merge only picks an active row — an inactive same-name user is
+        never handed the deleted user's loans or history.
+        """
+        if reassign_to_user_id is not None:
+            if reassign_to_user_id == user.id:
+                raise InvalidReassignTarget(
+                    "Cannot reassign a user to themselves."
+                )
+            target_user = UserRepository.find_by_id(
+                session, reassign_to_user_id
+            )
+            if target_user is None:
+                raise UserNotFound("Reassignment target user not found.")
+            if not target_user.is_active:
+                raise InvalidReassignTarget(
+                    "Cannot reassign to an inactive user; reactivate them first."
+                )
+            return target_user
+        other = UserRepository.find_other_by_display_name(
+            session, user.display_name, user.id
+        )
+        if other is not None and not other.is_active:
+            # Deleting this user must never dump active loans onto a
+            # deactivated row — fall through to return-to-locker instead.
+            return None
+        return other
+
+    @staticmethod
+    def _reassign_or_return_devices(
+        session: Session,
+        user: User,
+        target_user: User | None,
+    ) -> list[dict[str, Any]]:
+        """Reassign or return devices and update transaction logs for deletion."""
+        devices = DeviceRepository.find_all_by_borrower(session, user.id)
+        affected_devices: list[dict[str, Any]] = []
+
+        if target_user is not None:
+            for device in devices:
+                # Admin merge/reassignment intentionally skips max_borrows()
+                # (matching owner_edit.set_owner) so duplicate cleanup is
+                # never blocked by the kiosk self-borrow limit.
+                device.current_borrower_id = target_user.id
+                affected_devices.append(
+                    {
+                        "device_id": device.id,
+                        "pm_number": device.pm_number,
+                        "status": device.status.value,
+                        "owner": target_user.display_name,
+                    }
+                )
+            TransactionRepository.reassign_user_transactions(
+                session, user.id, target_user
+            )
+        else:
+            for device in devices:
+                if device.status == DeviceStatus.BORROWED:
+                    TransactionRepository.log_return(
+                        session,
+                        user_id=None,
+                        device_id=device.id,
+                        notes="returned to locker (user deleted)",
+                        user_name_snapshot=user.display_name,
+                    )
+                    DeviceRepository.return_device(session, device)
+                else:
+                    # Maintenance (or similar) keeps its status; only the
+                    # borrower link is cleared.
+                    device.current_borrower_id = None
+                    session.flush()
+                affected_devices.append(
+                    {
+                        "device_id": device.id,
+                        "pm_number": device.pm_number,
+                        "status": device.status.value,
+                        "owner": "",
+                    }
+                )
+            TransactionRepository.detach_user_transactions(
+                session, user.id, user.display_name
+            )
+        return affected_devices
+
+    @staticmethod
+    def delete_user_permanently(
+        session: Session,
+        user_id: int,
+        reassign_to_user_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Permanently delete a user row, merging or detaching loans and history.
+
+        Args:
+            session: Active database session.
+            user_id: Primary key of the user to delete.
+            reassign_to_user_id: Optional target user ID to receive loans and
+                transaction history. When None, automatically merges into
+                another active user with the same case-insensitive display
+                name if one exists, or returns borrowed devices to the locker
+                and snapshots transaction history.
+
+        Returns:
+            Dict with ``id``, ``display_name``, ``deleted``,
+            ``reassigned_to_user_id``, and ``affected_devices``.
+
+        Raises:
+            UserNotFound: User or explicit reassignment target does not exist.
+            LastActiveAdmin: User is the only active admin.
+            InvalidReassignTarget: Target user ID equals ``user_id`` or
+                points to an inactive user.
+        """
+        with _admin_user_lock, USER_STATE_LOCK:
+            user = UserRepository.find_by_id(session, user_id)
+            if user is None:
+                raise UserNotFound("User not found.")
+
+            if (
+                user.role == UserRole.ADMIN
+                and user.is_active
+                and not UserRepository.has_other_active_admin(session, user_id)
+            ):
+                raise LastActiveAdmin("Cannot delete the last active admin.")
+
+            target_user = UserService._resolve_reassign_target(
+                session, user, reassign_to_user_id
+            )
+            affected_devices = UserService._reassign_or_return_devices(
+                session, user, target_user
+            )
+
+            deleted_name = user.display_name
+            reassigned_to_id = (
+                target_user.id if target_user is not None else None
+            )
+
+            session.flush()
+            session.expire(user)
+            session.delete(user)
+            _commit_or_rollback(session)
+
+        if affected_devices:
+            from smart_locker.sync.location_writeback import (
+                schedule_write_location,
+            )
+
+            schedule_write_location()
+
+        return {
+            "id": user_id,
+            "display_name": deleted_name,
+            "deleted": True,
+            "reassigned_to_user_id": reassigned_to_id,
+            "affected_devices": affected_devices,
+        }

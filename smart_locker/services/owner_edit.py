@@ -153,7 +153,7 @@ def _apply_locker_owner_sqlite(
             elif not user.is_active:
                 if user.uid_hmac is not None:
                     raise InvalidOwnerRequest(
-                        f"User '{user.display_name}' was removed; re-add them first."
+                        f"User '{user.display_name}' was removed; reactivate or permanently delete them in Dashboard Admin first."
                     )
                 user.is_active = True
                 session.flush()

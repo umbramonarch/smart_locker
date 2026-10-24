@@ -1,7 +1,7 @@
 # Plan 07: Permanent User Deletion & Duplicate/Placeholder User Cleanup
 
 **Target:** `smart_locker/database/models.py`, `scripts/migrate_db.py`, `smart_locker/database/repositories.py`, `smart_locker/services/user_service.py`, `smart_locker/api/`, `smart_locker/frontend/dashboard.js`, `smart_locker/frontend/dashboard.html`  
-**Goal:** Allow admins to permanently delete duplicate, placeholder, or obsolete users from SQLite (not just soft-disable `is_active = False`) through the Dashboard Admin and Kiosk Admin, resolving any stuck/duplicate user rows in the database.
+**Goal:** Allow admins to permanently delete duplicate, placeholder, or obsolete users from SQLite (not just soft-disable `is_active = False`) through the Dashboard Admin, resolving any stuck/duplicate user rows in the database.
 
 ---
 
