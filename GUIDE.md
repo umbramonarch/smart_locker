@@ -935,6 +935,14 @@ locker reader. Opening `/dashboard` from any PC or phone also automatically sync
 the offline, RTC-less Pi's clock (`POST /api/system/time-sync` on load, every 15 minutes,
 and on tab focus; drifts beyond ±5 s run `sudo -n /usr/bin/date -u -s @<epoch>` or update
 the in-memory clock offset) and re-fetches calibration badges when the date changes. If
+`sudo date` fails once (the sudoers drop-in is applied later, or the call times out), the
+in-memory offset covers Python but every later sync keeps retrying the OS clock until it
+succeeds, so no restart is needed after running `apply-sudoers.sh`. The endpoint is public
+but bounded: a LAN browser may never move the clock earlier than the newest recorded
+transaction (403) — after a power-off the Pi clock is behind, so a normal correction runs
+forward. A clock left *ahead* of real time can still be pulled back from the dashboard,
+because that target is later than the newest transaction; to move it before recorded
+activity, use the kiosk (loopback) or SSH `sudo date -s`. If
 `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
 
@@ -1312,7 +1320,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/users/{user_id}/remove` | Soft-deactivate a user row (public; 409 on last active admin or outstanding borrowed devices) |
 | `POST` | `/api/dashboard/users/{user_id}/reactivate` | Reactivate a soft-deactivated user (public; 409 when an active user holds the same name) |
 | `DELETE` | `/api/dashboard/users/{user_id}` | Permanently delete a user row (also `POST /api/dashboard/users/{user_id}/delete`; public). Merges loans and transaction history into `reassign_to_user_id` or an active duplicate name, else returns borrowed devices to the locker and snapshots the name on transaction logs |
-| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public) |
+| `POST` | `/api/system/time-sync` | Synchronize the offline Pi clock from a dashboard browser timestamp (`epoch_ms` within `2025-01-01..2100-01-01`; public). A non-loopback caller cannot move the clock earlier than the newest transaction (403) |
 | `GET` | `/api/events` | SSE stream — card-tap, auth, and session events (kiosk loopback only) |
 
 `GET /api/devices` returns per device: `id`, `pm_number`, `name`, `device_type`,

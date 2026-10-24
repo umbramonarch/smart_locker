@@ -184,17 +184,20 @@ class TestTimeSyncService:
         assert calls == []
 
     def test_second_sync_with_same_drifted_clock_is_noop(self):
-        """Once the fallback offset is applied, a repeat sync at the same client time is within ±5s."""
+        """A repeat sync at the same client time is not re-applied (no sudo here, so no false sync)."""
         target_ms = int((time.time() + 86400) * 1000)
         first = sync_time_from_client(target_ms)
         assert first["synced"] is True
         assert first["method"] == "memory_offset"
 
+        # The OS clock retry is attempted, but _try_set_system_clock refuses to
+        # touch the kernel clock under pytest, so nothing new is reported.
         second = sync_time_from_client(target_ms)
         assert second["ok"] is True
         assert second["synced"] is False
         assert second["method"] == "none"
         assert abs(second["drift_seconds"]) <= DRIFT_THRESHOLD_SECONDS
+        assert get_time_offset_seconds() == pytest.approx(86400.0, abs=5.0)
 
     def test_system_clock_sudo_date_success_resets_memory_offset(
         self, monkeypatch
@@ -269,6 +272,76 @@ class TestTimeSyncService:
         assert result["synced"] is True
         assert result["method"] == "memory_offset"
         assert get_time_offset_seconds() == pytest.approx(3600.0, abs=5.0)
+
+    def test_failed_sudo_then_recovered_retries_os_clock_and_clears_offset(
+        self, monkeypatch
+    ):
+        """A fallback offset is never permanent: the next sync retries sudo date and resets the offset."""
+        calls: list[list[str]] = []
+        state = {"failing": True}
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(list(cmd))
+            if state["failing"]:
+                return SimpleNamespace(
+                    returncode=1, stdout="", stderr="sudo: a password is required"
+                )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.subprocess.run", fake_run
+        )
+
+        target_sec = int(time.time()) + 3600
+        target_ms = target_sec * 1000
+
+        # The sudoers drop-in is not applied yet -> in-memory offset fallback.
+        first = sync_time_from_client(target_ms)
+        assert first["synced"] is True
+        assert first["method"] == "memory_offset"
+        assert get_time_offset_seconds() == pytest.approx(3600.0, abs=5.0)
+        assert len(calls) == 1
+
+        # Operator applies the sudoers drop-in; the next 15-minute dashboard
+        # poll is inside the ±5 s dead band against the offset-corrected clock,
+        # yet the OS (kernel) clock is still an hour stale and must be retried.
+        state["failing"] = False
+        calls.clear()
+        second = sync_time_from_client(target_ms)
+
+        assert second["ok"] is True
+        assert second["synced"] is True
+        assert second["method"] == "system_clock"
+        assert second["drift_seconds"] == pytest.approx(3600.0, abs=5.0)
+        assert get_time_offset_seconds() == 0.0
+        assert calls == [
+            ["sudo", "-n", "/usr/bin/date", "-u", "-s", f"@{target_sec}"]
+        ]
+
+    def test_failed_sudo_retry_keeps_offset_and_reports_not_synced(
+        self, monkeypatch
+    ):
+        """When the OS clock retry also fails, the offset stays and synced stays False (no SSE loop)."""
+
+        def fake_run(cmd, **_kwargs):
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=3)
+
+        monkeypatch.setattr(
+            "smart_locker.services.time_sync.subprocess.run", fake_run
+        )
+
+        target_ms = int((time.time() + 600) * 1000)
+        assert sync_time_from_client(target_ms)["method"] == "memory_offset"
+        offset_before = get_time_offset_seconds()
+        assert offset_before == pytest.approx(600.0, abs=5.0)
+
+        second = sync_time_from_client(target_ms)
+
+        assert second["ok"] is True
+        assert second["synced"] is False
+        assert second["method"] == "none"
+        assert abs(second["drift_seconds"]) <= DRIFT_THRESHOLD_SECONDS
+        assert get_time_offset_seconds() == pytest.approx(offset_before, abs=0.5)
 
     def test_domain_utc_now_fallback_when_clock_cleared(self):
         """domain.dates.utc_now falls back to datetime.now(timezone.utc) if hook is None."""

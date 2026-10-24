@@ -1,19 +1,26 @@
 # =============================================================================
 # File: smart_locker/api/system_routes.py
 # Description: System routes: dashboard page, public site config, health
-#              probe, and the no-hardware dev/simulation endpoints.
+#              probe, browser clock sync, and the no-hardware dev/simulation
+#              endpoints.
 # Project: smart_locker
 # Notes: API layer. /api/config reads every value on each call from the
 #        config.settings getters (os.environ). The dev endpoints are inert
-#        (404) unless the fake reader is running.
+#        (404) unless the fake reader is running. /api/system/time-sync is
+#        public by design (the RTC-less Pi has no other clock source) but a
+#        non-loopback caller may never move the clock back past the newest
+#        recorded transaction — see docs/adr/0008-dashboard-auth-model.md.
 # =============================================================================
 
+import logging
 import os
 import time
+from datetime import timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
 
 import smart_locker.api.app_context as ctx_module
 from smart_locker.api.deps import (
@@ -22,6 +29,7 @@ from smart_locker.api.deps import (
     _is_loopback_request,
     _last_update_status,
     _push_sse,
+    get_db,
 )
 from smart_locker.api.schemas import TapRequest, TimeSyncRequest
 from config.settings import (
@@ -34,9 +42,16 @@ from config.settings import (
     session_timeout_seconds,
 )
 from smart_locker.database.engine import check_database_health
+from smart_locker.database.repositories import TransactionRepository
 from smart_locker.nfc.factory import fake_reader_enabled
-from smart_locker.services.time_sync import sync_time_from_client
+from smart_locker.services.time_sync import (
+    DRIFT_THRESHOLD_SECONDS,
+    get_time_offset_seconds,
+    sync_time_from_client,
+)
 from smart_locker.sync import sync_status
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -142,8 +157,78 @@ def health() -> dict[str, Any]:
     }
 
 
+def _newest_transaction_epoch_seconds(db: Session) -> float:
+    """Return the newest recorded transaction time as epoch seconds.
+
+    Args:
+        db: Active database session for the request.
+
+    Returns:
+        Epoch seconds of the newest ``TransactionLog.timestamp``, or 0.0 when
+        the log is empty (no backdating floor to enforce).
+
+    Raises:
+        HTTPException: 503 when the timestamp cannot be read, so a caller this
+            process cannot verify never gets an unbounded clock write.
+    """
+    try:
+        newest = TransactionRepository.get_newest_timestamp(db)
+    except Exception as exc:
+        logger.warning("Clock sync refused: cannot read transaction history: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Cannot verify transaction history; clock sync refused.",
+        ) from exc
+    if newest is None:
+        return 0.0
+    if newest.tzinfo is None:
+        newest = newest.replace(tzinfo=timezone.utc)
+    return newest.timestamp()
+
+
+def _refuse_lan_backdating(epoch_ms: int, newest_epoch_seconds: float) -> None:
+    """Refuse a non-loopback clock sync that would rewind past recorded history.
+
+    Forward corrections are always allowed: the RTC-less Pi restores a stale,
+    *earlier* time from ``fake-hwclock`` after a power-off, so a legitimate
+    dashboard sync runs forward. The dangerous case is a rewind below the
+    newest transaction (a phone with a manually set date posting 2025-01-01),
+    which would backdate new loans and make every overdue unit read
+    ``ok``/``due_soon``; that stays kiosk-local (loopback) or SSH-only.
+
+    Args:
+        epoch_ms: Client-supplied epoch in milliseconds.
+        newest_epoch_seconds: Floor from the transaction log (0.0 = no floor).
+
+    Raises:
+        HTTPException: 403 when the request would push the effective clock
+            earlier than the newest recorded transaction.
+    """
+    proposed_epoch = epoch_ms / 1000.0
+    effective_now = time.time() + get_time_offset_seconds()
+    if proposed_epoch >= effective_now - DRIFT_THRESHOLD_SECONDS:
+        return
+    if newest_epoch_seconds > 0.0 and proposed_epoch < newest_epoch_seconds:
+        logger.warning(
+            "Clock sync refused: LAN client tried to backdate the clock below "
+            "the newest transaction (%.0f s early).",
+            newest_epoch_seconds - proposed_epoch,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Clock sync refused: a LAN browser cannot move the appliance "
+                "clock earlier than the newest recorded transaction."
+            ),
+        )
+
+
 @router.post("/api/system/time-sync")
-def time_sync(body: TimeSyncRequest) -> dict[str, Any]:
+def time_sync(
+    request: Request,
+    body: TimeSyncRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Synchronize the appliance clock from the caller's browser time (no auth).
 
     Any PC or phone opening the dashboard POSTs its epoch milliseconds here;
@@ -156,17 +241,28 @@ def time_sync(body: TimeSyncRequest) -> dict[str, Any]:
     ``device_updated`` SSE nudge is broadcast so open kiosk screens refresh
     their calibration badges immediately.
 
+    The route is public because the appliance has no other clock source, but
+    it is bounded: a non-loopback caller may not move the effective clock
+    earlier than the newest ``TransactionLog`` timestamp (ADR 0008). Forward
+    corrections — the post-power-off case — are always accepted.
+
     Args:
+        request: Incoming ASGI request (loopback check; not X-Forwarded-For).
         body: TimeSyncRequest with the client ``epoch_ms`` (and an optional
             ISO timestamp kept for diagnostics only).
+        db: Request-scoped database session used for the backdating floor.
 
     Returns:
         dict: ``{"ok": True, "synced": bool, "drift_seconds": float,
         "method": "none"|"system_clock"|"memory_offset", "server_time": str}``.
 
     Raises:
-        HTTPException: 422 when ``epoch_ms`` fails the sanity window.
+        HTTPException: 422 when ``epoch_ms`` fails the sanity window; 403 when
+            a LAN client would backdate the clock below the newest recorded
+            transaction; 503 when that floor cannot be read.
     """
+    if not _is_loopback_request(request):
+        _refuse_lan_backdating(body.epoch_ms, _newest_transaction_epoch_seconds(db))
     try:
         result = sync_time_from_client(body.epoch_ms)
     except ValueError as exc:

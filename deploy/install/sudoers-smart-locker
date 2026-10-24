@@ -11,10 +11,16 @@
 #        to /etc/sudoers.d/smart-locker with __APP_USER__ and __APP_DIR__
 #        substituted, mode 0440, owned by root, and validates it with
 #        `visudo -cf`. The systemctl/update rules are fully specified (no
-#        trailing wildcard); the sole wildcard is /usr/bin/date -u -s @[0-9]*,
-#        which matches ONLY the exact clock-set form `date -u -s @<digits>`
-#        that smart_locker/services/time_sync.py invokes as an argv list (no
-#        shell) — sudo -n refuses every other date invocation. The update.sh
+#        trailing wildcard); the sole wildcard is /usr/bin/date -u -s @[0-9]*.
+#        That `*` is sudo's own glob, and it absorbs any trailing text after
+#        one digit — the rule is therefore NOT literally "the exact clock-set
+#        form". What bounds it is the program plus the fixed leading argv:
+#        /usr/bin/date with -u -s @<digit>…, so the privileged effect can only
+#        be a clock set, never a shell, another binary, or another date mode
+#        (GNU date refuses to combine -s/--set with -f/--file, -r/--reference,
+#        or -d/--date, and rejects extra operands). time_sync.py always passes
+#        exactly `date -u -s @<int epoch>` as an argv list (no shell), so
+#        the wildcard only ever covers the epoch digits it sends. The update.sh
 #        path must stay root-owned and not writable by __APP_USER__ (install.sh
 #        / update.sh keep the tree root-owned; only logs, photos, backups, and
 #        the SQLite files are service-writable). Keep LF line endings.

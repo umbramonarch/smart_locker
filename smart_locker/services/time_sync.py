@@ -17,6 +17,11 @@ Notes: The Pi has no battery-backed RTC and no NTP (isolated LAN), so after
        when subprocess.run is unmocked AND we are on a non-POSIX host or under
        pytest, so CI and Windows dev machines stay safe; sudoers grants the
        service account only /usr/bin/date -u -s @[0-9]* (deploy/install).
+       The in-memory fallback offset is never treated as permanent: while it
+       is non-zero and the raw OS drift still exceeds the threshold, every
+       further sync retries the OS clock and clears the offset on success, so
+       applying the sudoers drop-in on a running Pi heals it without a
+       service restart.
 """
 
 import logging
@@ -131,6 +136,13 @@ def sync_time_from_client(client_epoch_ms: int) -> dict[str, Any]:
     clock is then correct for both Python and Chromium) or to the in-memory
     fallback offset otherwise.
 
+    While a fallback offset is in force, an in-band effective drift is not
+    proof that all is well: the offset only fixes Python's view, so the call
+    retries the OS clock when the raw OS drift still exceeds the threshold and
+    drops the offset as soon as ``sudo date`` succeeds. A failed retry keeps
+    the offset and reports ``synced: False`` so no repeated ``device_updated``
+    nudges are broadcast on hosts that can never set the clock.
+
     Args:
         client_epoch_ms: Client wall-clock time in milliseconds since the
             Unix epoch (e.g. JavaScript ``Date.now()``).
@@ -156,9 +168,34 @@ def sync_time_from_client(client_epoch_ms: int) -> dict[str, Any]:
 
     with _time_sync_lock:
         client_epoch_sec = client_epoch_ms / 1000.0
-        effective_now = time.time() + _time_offset_seconds
+        system_now = time.time()
+        effective_now = system_now + _time_offset_seconds
         drift = client_epoch_sec - effective_now
         if abs(drift) <= DRIFT_THRESHOLD_SECONDS:
+            # The offset-corrected clock agrees with the client, but when the
+            # offset is standing in for a `sudo date` that failed earlier
+            # (sudoers drop-in not applied yet, transient timeout, …) the OS
+            # kernel clock Chromium, log timestamps, and fake-hwclock read is
+            # STILL wrong. Retry the OS clock, and report a sync only when the
+            # retry really moved it: reporting an unmocked no-op as synced
+            # would re-broadcast a device_updated SSE nudge on every 15-minute
+            # dashboard poll on hosts where sudo is permanently unavailable.
+            os_drift = client_epoch_sec - system_now
+            if _time_offset_seconds != 0.0 and abs(os_drift) > DRIFT_THRESHOLD_SECONDS:
+                if _try_set_system_clock(int(client_epoch_sec)):
+                    _time_offset_seconds = 0.0
+                    logger.info(
+                        "Clock sync applied via system_clock (deferred OS clock "
+                        "retry): OS clock differed by %.1f second(s).",
+                        os_drift,
+                    )
+                    return {
+                        "ok": True,
+                        "synced": True,
+                        "drift_seconds": round(os_drift, 3),
+                        "method": "system_clock",
+                        "server_time": now_utc().isoformat(timespec="seconds"),
+                    }
             return {
                 "ok": True,
                 "synced": False,

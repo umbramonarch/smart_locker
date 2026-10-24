@@ -8,18 +8,47 @@ Notes: Run with: python -m pytest tests/api/test_system_routes.py -v
 """
 
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from smart_locker.database.repositories import DeviceRepository
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    TransactionRepository,
+    UserRepository,
+)
 from smart_locker.services.time_sync import (
     MAX_VALID_EPOCH_MS,
     MIN_VALID_EPOCH_MS,
+    get_time_offset_seconds,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _seed_past_transaction(db_session, minutes_ago: int = 30):
+    """Create one user/device/borrow transaction stamped ``minutes_ago`` in the past."""
+    user = UserRepository.create(
+        db_session,
+        display_name="Clock Boundary User",
+        uid_hmac="clock-boundary-hmac",
+        encrypted_card_uid="clock-boundary-enc",
+    )
+    device = DeviceRepository.create(
+        db_session,
+        name="Clock Boundary Meter",
+        device_type="Multimeter",
+        pm_number="PM-CLOCK-BOUNDARY",
+        locker_slot=2,
+    )
+    DeviceRepository.borrow(db_session, device, user.id)
+    txn = TransactionRepository.log_borrow(
+        db_session, user_id=user.id, device_id=device.id
+    )
+    txn.timestamp = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    db_session.commit()
+    return txn
 
 
 class TestSystemTimeSyncRoute:
@@ -148,6 +177,75 @@ class TestSystemTimeSyncRoute:
         uptime = health_resp.json()["uptime_seconds"]
         assert isinstance(uptime, (int, float))
         assert 0.0 <= uptime < 3600.0
+
+
+class TestSystemTimeSyncLanBackdatingBound:
+    """POST /api/system/time-sync — non-loopback callers cannot rewind past recorded history."""
+
+    def test_lan_backdate_below_newest_transaction_is_refused(
+        self, lan_client, mock_context, db_session
+    ):
+        """A LAN browser posting 2025-01-01 is refused (403) and the clock/SSE stay untouched."""
+        _seed_past_transaction(db_session)
+        while not mock_context.sse_queue.empty():
+            mock_context.sse_queue.get_nowait()
+
+        resp = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": MIN_VALID_EPOCH_MS}
+        )
+
+        assert resp.status_code == 403
+        assert "newest recorded transaction" in resp.json()["detail"]
+        assert get_time_offset_seconds() == 0.0
+        assert mock_context.sse_queue.empty()
+
+        # A forward correction (the legitimate post-power-off direction) from
+        # the same LAN browser is still accepted.
+        forward_ms = int((time.time() + 3600) * 1000)
+        ok_resp = lan_client.post(
+            "/api/system/time-sync", json={"epoch_ms": forward_ms}
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["synced"] is True
+        assert ok_resp.json()["method"] == "memory_offset"
+
+    def test_kiosk_local_backdate_is_allowed(self, client, db_session):
+        """The loopback (kiosk-local) caller may correct the clock in either direction."""
+        _seed_past_transaction(db_session)
+
+        resp = client.post(
+            "/api/system/time-sync", json={"epoch_ms": MIN_VALID_EPOCH_MS}
+        )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["synced"] is True
+        assert body["method"] == "memory_offset"
+
+    def test_lan_can_pull_back_a_clock_left_ahead_of_recorded_history(
+        self, lan_client, db_session
+    ):
+        """A clock pushed far ahead by a bad phone can be corrected from the LAN (target is after the newest transaction)."""
+        _seed_past_transaction(db_session)
+
+        # A phone with a manually set date pushes the clock to 2099 (forward,
+        # accepted by the bound), and the offset fallback keeps track of it.
+        bad_ms = int(datetime(2099, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        bad = lan_client.post("/api/system/time-sync", json={"epoch_ms": bad_ms})
+        assert bad.status_code == 200
+        assert bad.json()["synced"] is True
+        assert get_time_offset_seconds() > 86400
+
+        # A truthful browser pulls the clock back: the proposed time is later
+        # than the newest transaction, so the bound allows the recovery.
+        good_ms = int(time.time() * 1000)
+        good = lan_client.post("/api/system/time-sync", json={"epoch_ms": good_ms})
+
+        assert good.status_code == 200
+        assert good.json()["synced"] is True
+        assert abs(good.json()["drift_seconds"]) > 86400
+        assert abs(get_time_offset_seconds()) < 5.0
 
 
 class TestDashboardFrontendTimeSyncWiring:
