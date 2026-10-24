@@ -17,7 +17,8 @@
 #   3. Enable pcscd (PC/SC daemon for the ACR1252U reader) + polkit rule.
 #   4. Install + enable the smart-locker systemd service.
 #   5. Scaffold the CIFS mount point and credentials file.
-#   6. Install the Chromium kiosk autostart entry for the app user.
+#   6. Install the Chromium kiosk autostart entry for the app user, and hide the
+#      GNOME keyring components so the kiosk never shows a password prompt.
 #
 # Overridable via environment variables:
 #   SMART_LOCKER_DIR   (default: the repo this script lives in)
@@ -338,6 +339,31 @@ sudo -u "$APP_USER" mkdir -p "$AUTOSTART_DIR"
 sed "s#^Exec=.*#Exec=$APP_DIR/deploy/kiosk/start-kiosk.sh#" \
   "$APP_DIR/deploy/kiosk/smart-locker-kiosk.desktop" > "$AUTOSTART_DIR/smart-locker-kiosk.desktop"
 chown "$APP_USER:$APP_GROUP" "$AUTOSTART_DIR/smart-locker-kiosk.desktop"
+
+# --- 6b. Suppress the GNOME keyring in the kiosk session ---
+# The Pi auto-logs into the desktop without a password, so PAM never unlocks the
+# default login keyring (login.keyring). Anything that then reaches D-Bus for
+# org.freedesktop.secrets — Chromium's password store, libsecret consumers —
+# draws a modal "Unlock Login Keyring" password dialog over the kiosk, which
+# nobody can answer on a touch screen. Hide the three gnome-keyring autostart
+# components for this user (user-level XDG overrides win over /etc/xdg/autostart)
+# and delete any keyring file an earlier boot already created.
+echo "==> Disabling GNOME keyring autostart for $APP_USER"
+for _keyring_desktop in gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop; do
+  _keyring_short="${_keyring_desktop#gnome-keyring-}"
+  _keyring_short="${_keyring_short%.desktop}"
+  cat > "$AUTOSTART_DIR/$_keyring_desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=GNOME Keyring: $_keyring_short
+Hidden=true
+X-GNOME-Autostart-enabled=false
+EOF
+  chown "$APP_USER:$APP_GROUP" "$AUTOSTART_DIR/$_keyring_desktop"
+  chmod 644 "$AUTOSTART_DIR/$_keyring_desktop"
+done
+rm -f "/home/$APP_USER/.local/share/keyrings/"*.keyring \
+      "/home/$APP_USER/.local/share/keyrings/default" 2>/dev/null || true
 
 # --- 7. Root-own the application tree; only runtime dirs are service-writable ---
 # The sudoers rule lets the service account run deploy/install/update.sh as root.

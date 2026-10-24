@@ -25,6 +25,11 @@
 #        --delete. Extra .whl files in the incoming locker-updates tree are copied
 #        into the Pi wheelhouse when the Pi does not already have that filename.
 #        Missing wheels are not a refuse; pip failure after backup rolls back.
+#        After a healthy update it also writes the user-level
+#        gnome-keyring-{pkcs11,secrets,ssh}.desktop Hidden=true overrides for the
+#        kiosk user and deletes stale keyring files, so an appliance updated in
+#        place no longer shows Chromium's "Unlock Login Keyring" prompt on the
+#        next reboot. That step is best-effort and never rolls back.
 #        Set SMART_LOCKER_UPDATE_LIB=1 before sourcing this file from tests.
 #
 set -Eeuo pipefail
@@ -581,6 +586,33 @@ if wait_for_health; then
     else
       log "WARNING: sudoers refresh failed — Shut down from the admin panel needs: sudo bash deploy/install/apply-sudoers.sh"
     fi
+  fi
+  # Suppress the GNOME keyring for the kiosk user (best effort — never rolls back
+  # a healthy update). The desktop auto-login never unlocks login.keyring, so
+  # Chromium could draw an "Unlock Login Keyring" password dialog over the kiosk.
+  # Writing the user-level autostart overrides here means a Pi updated in place
+  # via USB Software Update is fixed by the next reboot, with no reinstall.
+  if [ -d "/home/$APP_USER" ]; then
+    _kr_autostart="/home/$APP_USER/.config/autostart"
+    mkdir -p "$_kr_autostart" 2>/dev/null || true
+    for _kr_desktop in gnome-keyring-pkcs11.desktop gnome-keyring-secrets.desktop gnome-keyring-ssh.desktop; do
+      _kr_short="${_kr_desktop#gnome-keyring-}"
+      _kr_short="${_kr_short%.desktop}"
+      if cat > "$_kr_autostart/$_kr_desktop" 2>/dev/null <<EKR
+[Desktop Entry]
+Type=Application
+Name=GNOME Keyring: $_kr_short
+Hidden=true
+X-GNOME-Autostart-enabled=false
+EKR
+      then
+        chown "$APP_USER" "$_kr_autostart/$_kr_desktop" 2>/dev/null || true
+        chmod 644 "$_kr_autostart/$_kr_desktop" 2>/dev/null || true
+      fi
+    done
+    rm -f "/home/$APP_USER/.local/share/keyrings/"*.keyring \
+          "/home/$APP_USER/.local/share/keyrings/default" 2>/dev/null || true
+    log "GNOME keyring autostart suppressed for $APP_USER (no kiosk password prompt)."
   fi
   rm -rf "$STAGING_DIR"
   # Prune old backups, keep the most recent KEEP_BACKUPS of each kind.

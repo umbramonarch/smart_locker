@@ -77,6 +77,13 @@ sudo bash deploy/install/install.sh
   `$APP_DIR/locker-updates` (USB `locker-updates/` is copied there first). That is the only
   software-update path. Missing wheels are **warned** by `copy_update` (does not abort);
   pip failure on the Pi rolls back. Git reset is not a full update.
+- **Kiosk keyring:** the desktop auto-login never unlocks `login.keyring`, so `deploy/kiosk/start-kiosk.sh`
+  unsets `GNOME_KEYRING_CONTROL`/`GNOME_KEYRING_PID`, exports `GNOME_KEYRING_CONTROL=""`, deletes
+  `$HOME/.local/share/keyrings/*.keyring` (+ `default`), writes `gnome-keyring-{pkcs11,secrets,ssh}.desktop`
+  overrides with `Hidden=true` / `X-GNOME-Autostart-enabled=false`, and starts Chromium with
+  `--password-store=basic --use-mock-keychain --disable-encryption` — otherwise an "Unlock Login Keyring"
+  dialog covers the kiosk. `install.sh` (fresh) and `update.sh` (in-place, best-effort after the health gate,
+  never rolls back) write the same overrides and clear stale keyrings.
 - **Hidden admin:** idle screen, tap the **clock 5× within 8 s**. **Register User** returns to idle after enroll (next work-card tap logs in). **Register Device** is PM + slot + NFC (slots may be shared) (catalog from Excel; Sync never inserts). List shows **name + PM**; tagged rows say **Replace tag**. CLI bind: `python -m scripts.enroll_device_tag --pm PM-001`. **Stop system** closes Chromium, then stops the service (sudoers `systemctl stop`); **Shut down** is `systemctl poweroff` (needs `/etc/sudoers.d/smart-locker` via `apply-sudoers.sh`). Dashboard (`http://<pi>:8000/dashboard`): all `/api/dashboard/*` endpoints are public — Inventory (live Excel), Locker (SQLite; Tagged / No tag), owner POST, slot moves, bind/unbind, user rename, and users/tx/owners reads. The same 5-tap on the dashboard clock opens users (per-row **Rename**, **Role**, **Bind card**, **Deactivate**/**Reactivate**, and permanent **Delete**), last 500 transactions, unbind / arm-bind — it is not authorization. Share launcher: `SMART_LOCKER_PUBLIC_URL` + `SMART_LOCKER_DASHBOARD_SHARE_PATH` writes `dashboard.url`. Health: `/api/health`.
 - **Entry / layout:** `smart_locker/app.py`, `config/`, `scripts/`, `deploy/`, `tests/`, `GUIDE.md`. Frontend: `smart_locker/frontend/`.
 - **Logging:** `config/logging_config.py` → `logs/smart_locker.log` (5 MB × 5) + stdout INFO.

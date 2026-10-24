@@ -20,7 +20,7 @@ locker file-share (CIFS) mount, and an offline Python install.
 | `wheelhouse/` | Where those wheels are staged (the `.whl` files are gitignored). |
 | `system-packages/` | Holds the `python3-pyscard` `.deb` — `pyscard` has no prebuilt Linux aarch64 wheel on PyPI, so it's installed via `dpkg`/`apt` instead of pip. See `system-packages/README.md`. |
 | `systemd/smart-locker.service` | Backend service: starts uvicorn + the NFC listener on boot, restarts on crash. |
-| `kiosk/start-kiosk.sh` | Launches Chromium fullscreen at `http://localhost:8000` (auto-detects `chromium`/`chromium-browser`, waits for the backend). |
+| `kiosk/start-kiosk.sh` | Launches Chromium fullscreen at `http://localhost:8000` (auto-detects `chromium`/`chromium-browser`, waits for the backend). Also suppresses the GNOME keyring so no *Unlock Login Keyring* password prompt can cover the kiosk: `GNOME_KEYRING_CONTROL`/`GNOME_KEYRING_PID` unset + `GNOME_KEYRING_CONTROL=""`, locked `~/.local/share/keyrings/*.keyring` deleted, `gnome-keyring-{pkcs11,secrets,ssh}.desktop` `Hidden=true` overrides written, and Chromium started with `--password-store=basic --use-mock-keychain --disable-encryption`. |
 | `kiosk/smart-locker-kiosk.desktop` | XDG autostart entry that runs `start-kiosk.sh` on graphical login. |
 | `mount/fstab.snippet` | The `/etc/fstab` CIFS line for the locker share (`nofail` + automount so a missing share never blocks boot). Connected **last**, after everything else works — see `../GUIDE.md` Section 6. |
 | `mount/cifs-credentials.example` | Template for `/etc/smart-locker/cifs-credentials` (root-only, `chmod 600`). |
@@ -35,6 +35,16 @@ Pi boot
   └─ graphical login (auto)
         └─ start-kiosk.sh ..... Chromium --kiosk -> http://localhost:8000 on the touch display
 ```
+
+The desktop auto-login types no password, so PAM never unlocks `login.keyring` and any
+libsecret consumer (Chromium's password store included) would draw a modal **Unlock Login
+Keyring** dialog over the kiosk. Both `install.sh` (fresh install, Step 6b) and `update.sh`
+(in place, after the health gate, best-effort) write user-level
+`~/.config/autostart/gnome-keyring-{pkcs11,secrets,ssh}.desktop` overrides with
+`Hidden=true` + `X-GNOME-Autostart-enabled=false` and delete stale
+`~/.local/share/keyrings/*.keyring` files; `start-kiosk.sh` repeats both at every login and
+passes `--password-store=basic --use-mock-keychain --disable-encryption` to Chromium, so an
+appliance updated via USB **Software Update** is fixed on the next reboot with no reinstall.
 
 `.env` (repo root) points `SMART_LOCKER_SOURCE_EXCEL_PATH` at `/mnt/locker/...`, so the
 device list is **imported from** the share. The SQLite database stays on the Pi's **local**

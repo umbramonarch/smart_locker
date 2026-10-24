@@ -629,6 +629,17 @@ this, and `deploy/install/install.sh` sets up both:
 2. **The kiosk browser** (`start-kiosk.sh`, launched by an autostart entry) — opens Chromium
    fullscreen at `http://localhost:8000` on the touch display once the desktop logs in.
 
+**No keyring password prompt.** The desktop auto-login types no password, so the GNOME login
+keyring is never unlocked — anything that asks it for a secret (Chromium's password store,
+anything using libsecret) would draw an **Unlock Login Keyring** dialog over the kiosk, with
+no keyboard to answer it. `install.sh` hides the `gnome-keyring-pkcs11` / `gnome-keyring-secrets`
+/ `gnome-keyring-ssh` autostart components for the kiosk user (`~/.config/autostart/*.desktop`
+with `Hidden=true` + `X-GNOME-Autostart-enabled=false`) and deletes any stale
+`~/.local/share/keyrings/*.keyring`; `start-kiosk.sh` re-applies the same suppression at every
+login and starts Chromium with `--password-store=basic --use-mock-keychain
+--disable-encryption` and `GNOME_KEYRING_CONTROL=""`. `update.sh` does the same best-effort
+after a successful update, so an existing Pi heals on the next reboot without a reinstall.
+
 If you used the fast path, both are already installed. Start the backend and reboot to test
 the full cold-boot experience:
 
@@ -1068,6 +1079,16 @@ tail -f logs/smart_locker.log                  # the app's own rotating log file
   `~/.config/autostart/smart-locker-kiosk.desktop`.
 - Run the launcher by hand to see errors: `deploy/kiosk/start-kiosk.sh`.
 - Confirm the backend is up first: `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/` should print `200`.
+
+**An "Unlock Login Keyring" (or password) dialog covers the kiosk:**
+- The keyring is suppressed in three places: `~/.config/autostart/gnome-keyring-{pkcs11,secrets,ssh}.desktop`
+  written with `Hidden=true` and `X-GNOME-Autostart-enabled=false`, no
+  `~/.local/share/keyrings/*.keyring` file, and `GNOME_KEYRING_CONTROL=""` plus the Chromium
+  flags `--password-store=basic --use-mock-keychain --disable-encryption` in `start-kiosk.sh`.
+- If the prompt still appears after a reboot, check the daemon is really gone
+  (`ps -ef | grep '[g]nome-keyring'`), run `deploy/kiosk/start-kiosk.sh` by hand as the kiosk
+  user to re-apply the suppression, or re-run `sudo bash deploy/install/install.sh` (an
+  in-place `update.sh` also writes the overrides, best-effort, after a healthy update).
 
 **The backend won't start:** `journalctl -u smart-locker -n 50 --no-pager`. The most common
 cause is a missing or malformed `.env` (encryption keys not pasted in).
