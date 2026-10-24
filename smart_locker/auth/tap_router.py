@@ -158,8 +158,36 @@ def handle_insert(
     )
 
 
+@dataclass(frozen=True)
+class _TapDeviceView:
+    """Scalar device fields captured before a LockerService call.
+
+    ``classify_uid`` loads the Device into the tap session before
+    ``USER_STATE_LOCK`` is taken, and a concurrent dashboard deletion (or
+    any future re-read) can change that ORM instance's state underneath the
+    tap. Capturing the SSE payload scalars up front means ``_device_action``
+    never touches the ORM object after the service call, so the tap always
+    produces a result even when the row was deleted mid-tap.
+    """
+
+    id: int
+    name: str
+    pm_number: str
+    locker_slot: int | None
+
+
+def _tap_view(device: Device) -> _TapDeviceView:
+    """Snapshot the device fields the SSE payload needs."""
+    return _TapDeviceView(
+        id=device.id,
+        name=device.name,
+        pm_number=device.pm_number,
+        locker_slot=device.locker_slot,
+    )
+
+
 def _device_action(
-    device: Device,
+    device: Device | _TapDeviceView,
     *,
     success: bool,
     action: str,
@@ -169,7 +197,11 @@ def _device_action(
     calibration_state: str | None = None,
     calibration_warning: str | None = None,
 ) -> TapResult:
-    """SSE ``device_action`` payload. Includes ``locker_slot`` for the slot overlay."""
+    """SSE ``device_action`` payload. Includes ``locker_slot`` for the slot overlay.
+
+    ``device`` is the ORM row or a ``_TapDeviceView`` snapshot taken before
+    the LockerService call — only the four scalar fields above are read.
+    """
     payload: dict[str, Any] = {
         "success": success,
         "action": action,
@@ -234,11 +266,15 @@ def _handle_idle(
     if kind == TapKind.DEVICE_TAG and device is not None:
         logger.info("Device tag on %s", reader_name)
         if device.status == DeviceStatus.BORROWED:
-            success = LockerService.return_unattended(db_session, device.id)
-            name = device.name
+            # Snapshot the payload scalars before the service call: a
+            # concurrent dashboard delete can make the ORM instance stale
+            # (or, historically, expired) under the tap.
+            view = _tap_view(device)
+            success = LockerService.return_unattended(db_session, view.id)
+            name = view.name
             message = f"{name} returned." if success else f"Could not return {name}."
             return _device_action(
-                device, success=success, action="return", message=message
+                view, success=success, action="return", message=message
             )
         return TapResult(
             event="device_tag_idle",
@@ -321,10 +357,15 @@ def _auto_intent(
         return TapResult(event=None)
 
     user_session.touch()
-    name = device.name
+    # Snapshot the payload scalars before any LockerService call: a
+    # concurrent dashboard delete can make the ORM instance stale (or,
+    # historically, expired) under the tap, and the device_action payload
+    # must still be buildable afterwards.
+    view = _tap_view(device)
+    name = view.name
 
     if device.status == DeviceStatus.AVAILABLE:
-        outcome = LockerService.borrow_device(db_session, user_session, device.id)
+        outcome = LockerService.borrow_device(db_session, user_session, view.id)
         if outcome:
             message = f"{name} borrowed."
         else:
@@ -333,7 +374,7 @@ def _auto_intent(
                 message += f": {outcome.reason}"
             message += "."
         return _device_action(
-            device,
+            view,
             success=outcome.success,
             action="borrow" if outcome else "refused",
             message=message,
@@ -352,10 +393,10 @@ def _auto_intent(
         # so the very next tap — theirs or a colleague's — can borrow it.
         user = user_session.user
         success, message = LockerService.return_device(
-            db_session, user_session, device.id, allow_other_borrower=True
+            db_session, user_session, view.id, allow_other_borrower=True
         )
         return _device_action(
-            device,
+            view,
             success=success,
             action="return",
             message=message,
@@ -367,13 +408,13 @@ def _auto_intent(
 
     # Maintenance and any later block state: the service is the authority on
     # why a unit cannot be borrowed — ask it and report its reason.
-    outcome = LockerService.borrow_device(db_session, user_session, device.id)
+    outcome = LockerService.borrow_device(db_session, user_session, view.id)
     message = f"Could not borrow {name}"
     if outcome.reason:
         message += f": {outcome.reason}"
     message += "."
     return _device_action(
-        device,
+        view,
         success=False,
         action="refused",
         message=message,

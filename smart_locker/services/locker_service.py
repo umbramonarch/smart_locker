@@ -16,9 +16,8 @@ import logging
 import threading
 from dataclasses import dataclass, field
 
-from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.exc import ObjectDeletedError
 
 from config.settings import max_borrows
 from smart_locker.auth.session_manager import UserSession
@@ -80,30 +79,32 @@ def _find_device_fresh(db_session: Session, device_id: int) -> Device | None:
     A dashboard owner edit or device deletion that committed while this
     thread waited on the lock must be visible before the loan state
     changes (wrong RETURN attribution, or a ``StaleDataError`` flush
-    against a deleted row), so the row is refreshed here. A row deleted
-    in the meantime is reported as ``None`` — treated as not found —
-    instead of raising.
+    against a deleted row), so the row is re-selected here with
+    ``populate_existing``.
+
+    Unlike ``Session.refresh``, this never expires the shared instance:
+    when the row exists the same object's columns are overwritten in
+    place, and when the row is gone the lookup simply returns ``None``,
+    leaving the instance's loaded attributes readable. That matters
+    because the tap router still holds this object and reads
+    ``id`` / ``name`` / ``pm_number`` / ``locker_slot`` from it after the
+    service call to build its SSE payload — a ``refresh`` on a deleted
+    row expires the instance first and would make every one of those
+    attribute reads raise ``ObjectDeletedError``.
 
     Args:
         db_session: Active database session.
         device_id: Device primary key.
 
     Returns:
-        The refreshed Device, or None when the row no longer exists.
+        The device instance with fresh column values, or None when the
+        row no longer exists.
     """
-    device = DeviceRepository.find_by_id(db_session, device_id)
-    if device is None:
-        return None
-    try:
-        db_session.refresh(device)
-    except (InvalidRequestError, ObjectDeletedError):
-        logger.warning(
-            "Device %d was deleted while a locker operation waited on the "
-            "state lock; treating it as not found.",
-            device_id,
-        )
-        return None
-    return device
+    return db_session.execute(
+        select(Device)
+        .where(Device.id == device_id)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
 
 
 class LockerService:
