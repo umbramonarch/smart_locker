@@ -13,7 +13,12 @@ Description: Migration tests for scripts/migrate_db.py — the locker_slot index
              becomes nullable with ON DELETE SET NULL, user_name_snapshot is
              backfilled from users.display_name, ix_transaction_logs_timestamp
              is created, a failure mid-rebuild leaves the legacy table intact
-             with foreign_keys restored, and a second run is a no-op.
+             with foreign_keys restored, and a second run is a no-op. A Plan-07
+             database (user_id already nullable, device_id still NOT NULL) is
+             likewise rebuilt: device_id becomes nullable with ON DELETE SET
+             NULL, device_pm_snapshot and device_name_snapshot are backfilled
+             from devices and survive a FK-ON devices delete, and the Excel
+             export falls back to device_name_snapshot for detached rows.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_migrate_db.py -v
        Uses a temp SQLite file; monkeypatches migrate_db.DB_PATH.
@@ -811,6 +816,187 @@ def test_nullable_transaction_logs_adds_missing_snapshot_and_index(
     assert _txn_rows(db) == [
         (1, 1, 1, "borrow", "2024-03-01 10:00:00", None, None, "Alan Turing"),
     ]
+
+
+def _transaction_logs_plan07_db(path):
+    """Plan-07 schema: user_id already nullable + user_name_snapshot,
+    but device_id still NOT NULL and no device snapshot columns."""
+    con = sqlite3.connect(path)
+    _devices_table(con)
+    con.execute(
+        "INSERT INTO devices (pm_number, name, device_type, locker_slot) "
+        "VALUES ('PM-10', 'Oscilloscope', 'Instrument', 1)"
+    )
+    con.execute("""
+        CREATE TABLE users (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            display_name VARCHAR(100) NOT NULL,
+            role VARCHAR(5) NOT NULL,
+            is_active BOOLEAN NOT NULL,
+            uid_hmac VARCHAR(64),
+            encrypted_card_uid TEXT,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    """)
+    con.execute(
+        "INSERT INTO users (display_name, role, is_active, created_at, "
+        "updated_at) VALUES ('Grace Hopper', 'user', 1, "
+        "'2024-01-03 10:00:00', '2024-01-04 10:00:00')"
+    )
+    con.execute("""
+        CREATE TABLE transaction_logs (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            device_id INTEGER NOT NULL REFERENCES devices(id),
+            transaction_type VARCHAR(6) NOT NULL,
+            timestamp DATETIME NOT NULL,
+            notes TEXT,
+            performed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            user_name_snapshot VARCHAR(100)
+        )
+    """)
+    con.execute(
+        "CREATE INDEX ix_transaction_logs_timestamp ON transaction_logs (timestamp)"
+    )
+    con.execute(
+        "INSERT INTO transaction_logs (user_id, device_id, transaction_type, "
+        "timestamp, notes, performed_by_id, user_name_snapshot) "
+        "VALUES (1, 1, 'borrow', '2024-04-01 09:00:00', 'Lab borrow', NULL, "
+        "'Grace Hopper')"
+    )
+    con.commit()
+    con.close()
+
+
+def test_plan07_transaction_logs_device_id_rebuilt_nullable_with_snapshots(
+    tmp_path, monkeypatch, capsys
+):
+    """Plan-07 db (nullable user_id, NOT NULL device_id) rebuilds device_id.
+
+    The rebuild is triggered by device_id alone, keeps the existing
+    user_name_snapshot values, backfills device_pm_snapshot and
+    device_name_snapshot from devices, and re-creates the timestamp index.
+    """
+    from scripts import migrate_db
+
+    db = tmp_path / "txn_plan07.db"
+    _transaction_logs_plan07_db(db)
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+
+    migrate_db.migrate()
+    out = capsys.readouterr().out
+    assert "SKIP  transaction_logs.user_id (already nullable)" in out
+    assert (
+        "REBUILD transaction_logs (user_id -> nullable, +user_name_snapshot) "
+        "(device_id -> nullable, +device_pm_snapshot, +device_name_snapshot)"
+        in out
+    )
+
+    assert _txn_notnull(db, "user_id") is False
+    assert _txn_notnull(db, "device_id") is False
+    assert "transaction_logs_new" not in _table_names(db)
+
+    con = sqlite3.connect(db)
+    rows = con.execute(
+        "SELECT id, user_id, device_id, user_name_snapshot, "
+        "device_pm_snapshot, device_name_snapshot "
+        "FROM transaction_logs ORDER BY id"
+    ).fetchall()
+    con.close()
+    assert rows == [
+        (1, 1, 1, "Grace Hopper", "PM-10", "Oscilloscope"),
+    ]
+
+
+def test_deleting_device_with_fk_on_sets_device_id_null_preserving_snapshots(
+    tmp_path, monkeypatch
+):
+    """With PRAGMA foreign_keys = ON, deleting a devices row NULLs device_id
+    while the backfilled device_pm_snapshot and device_name_snapshot survive."""
+    from scripts import migrate_db
+
+    db = tmp_path / "txn_plan07_fk.db"
+    _transaction_logs_plan07_db(db)
+    monkeypatch.setattr(migrate_db, "DB_PATH", str(db))
+    migrate_db.migrate()
+
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA foreign_keys = ON")
+    # Inserting a row with NULL device_id plus snapshots succeeds.
+    con.execute(
+        "INSERT INTO transaction_logs (user_id, device_id, transaction_type, "
+        "timestamp, notes, performed_by_id, user_name_snapshot, "
+        "device_pm_snapshot, device_name_snapshot) "
+        "VALUES (1, NULL, 'return', '2024-04-02 10:00:00', NULL, NULL, "
+        "'Grace Hopper', 'PM-10', 'Oscilloscope')"
+    )
+    # Deleting the devices row sets device_id to NULL via ON DELETE SET NULL
+    # while keeping both device snapshots.
+    con.execute("DELETE FROM devices WHERE id = 1")
+    con.commit()
+    rows = con.execute(
+        "SELECT id, device_id, device_pm_snapshot, device_name_snapshot "
+        "FROM transaction_logs ORDER BY id"
+    ).fetchall()
+    con.close()
+    assert rows == [
+        (1, None, "PM-10", "Oscilloscope"),
+        (2, None, "PM-10", "Oscilloscope"),
+    ]
+
+
+def test_excel_export_uses_device_name_snapshot_when_device_deleted(tmp_path):
+    """Excel export falls back to device_name_snapshot when device_id is NULL."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from smart_locker.database.models import (
+        Base,
+        TransactionLog,
+        TransactionType,
+        User,
+        UserRole,
+    )
+    from smart_locker.sync.excel_sync import _build_workbook
+
+    db_file = tmp_path / "excel_device_snapshot.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        user = User(display_name="Lab User", role=UserRole.USER, is_active=True)
+        session.add(user)
+        session.flush()
+        session.add(
+            TransactionLog(
+                user_id=user.id,
+                device_id=None,
+                device_pm_snapshot="PM-77",
+                device_name_snapshot="Retired Analyzer",
+                transaction_type=TransactionType.BORROW,
+                timestamp=datetime(2025, 2, 20, 14, 30, 0, tzinfo=timezone.utc),
+                notes="Historical borrow of a deleted unit",
+            )
+        )
+        session.commit()
+
+    wb = _build_workbook(engine)
+    ws_txn = wb["Transactions"]
+    rows = list(ws_txn.iter_rows(values_only=True))
+    engine.dispose()
+
+    assert rows[0] == ("Date", "User", "Device", "Type", "Performed By", "Notes")
+    assert rows[1] == (
+        "2025-02-20 14:30:00",
+        "Lab User",
+        "Retired Analyzer",
+        "borrow",
+        "",
+        "Historical borrow of a deleted unit",
+    )
 
 
 def test_excel_export_uses_user_name_snapshot_when_user_deleted(tmp_path):

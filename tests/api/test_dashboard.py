@@ -3,7 +3,9 @@ File: test_dashboard.py
 Description: Tests for public Inventory/Locker/Display GETs,
              SQLite-first owner edit (Plan 06) on locker devices with Excel
              mirroring and device_updated SSE, live SQLite overlay on
-             Inventory, locker slot edit, and dashboard NFC bind/unbind.
+             Inventory, locker slot edit, dashboard NFC bind/unbind, and
+             permanent device deletion (Plan 08) with snapshot-preserved
+             transaction history.
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dashboard.py -v
 """
@@ -30,6 +32,7 @@ from smart_locker.database.models import (
 from smart_locker.database.repositories import (
     DeviceRepository,
     RegistrantRepository,
+    TransactionRepository,
     UserRepository,
 )
 from smart_locker.security.hashing import compute_uid_hmac
@@ -48,6 +51,11 @@ FRONTEND_DIR = Path(__file__).resolve().parents[2] / "smart_locker" / "frontend"
 def _dashboard_js() -> str:
     """Read the dashboard.js source served to the network dashboard."""
     return (FRONTEND_DIR / "dashboard.js").read_text(encoding="utf-8")
+
+
+def _app_js() -> str:
+    """Read the app.js source served to the kiosk."""
+    return (FRONTEND_DIR / "app.js").read_text(encoding="utf-8")
 
 
 def _js_function(src: str, name: str) -> str:
@@ -815,4 +823,148 @@ class TestDashboardTagApi:
         )
         assert resp.status_code == 404
         assert mock_context.pending_tag_bind is None
+
+
+class TestDashboardDeviceDeleteApi:
+    """Public permanent device deletion on the dashboard (Plan 08)."""
+
+    @pytest.mark.parametrize("verb,suffix", [("delete", ""), ("post", "/delete")])
+    def test_both_verbs_delete_device_broadcast_sse_and_404_on_unknown(
+        self, client, mock_context, test_devices, db_session, verb, suffix
+    ):
+        """DELETE and POST /delete remove the SQLite row and broadcast a
+        device_updated SSE with deleted: True; unknown ids are 404."""
+        mock_context.broadcast_sse.side_effect = (
+            lambda payload: mock_context.sse_queue.put_nowait(dict(payload))
+        )
+        device = test_devices[0]
+
+        resp = client.request(verb, f"/api/dashboard/devices/{device.id}{suffix}")
+
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "ok": True,
+            "deleted": True,
+            "id": device.id,
+            "device_id": device.id,
+            "pm_number": "PM-001",
+            "name": "Camera",
+            "locker_slot": 1,
+        }
+        db_session.expunge_all()
+        assert DeviceRepository.find_by_id(db_session, device.id) is None
+        assert DeviceRepository.find_by_pm(db_session, "PM-001") is None
+
+        events = []
+        while not mock_context.sse_queue.empty():
+            events.append(mock_context.sse_queue.get_nowait())
+        assert events == [{
+            "event": "device_updated",
+            "device_id": device.id,
+            "pm_number": "PM-001",
+            "status": "deleted",
+            "owner": "",
+            "deleted": True,
+        }]
+
+        assert (
+            client.request(verb, "/api/dashboard/devices/99999" + suffix).status_code
+            == 404
+        )
+
+    def test_delete_works_from_lan_client(
+        self, lan_client, test_devices, db_session
+    ):
+        """A LAN browser can delete without any kiosk session or header."""
+        device = test_devices[0]
+        resp = lan_client.post(f"/api/dashboard/devices/{device.id}/delete")
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        assert resp.json()["deleted"] is True
+        db_session.expunge_all()
+        assert DeviceRepository.find_by_id(db_session, device.id) is None
+
+    def test_transactions_keep_device_name_snapshot_after_delete(
+        self, client, test_user, test_devices, db_session
+    ):
+        """History rows survive deletion with device_name from the snapshot."""
+        device = test_devices[0]
+        TransactionRepository.log_borrow(
+            db_session, test_user.id, device.id, notes="lab use"
+        )
+        TransactionRepository.log_return(db_session, test_user.id, device.id)
+        db_session.commit()
+
+        resp = client.post(f"/api/dashboard/devices/{device.id}/delete")
+        assert resp.status_code == 200
+
+        rows = client.get("/api/dashboard/transactions").json()
+        assert [(r["transaction_type"], r["device_name"]) for r in rows] == [
+            ("return", "Camera"),
+            ("borrow", "Camera"),
+        ]
+        for row in rows:
+            assert set(row) == {
+                "timestamp", "user_name", "device_name",
+                "transaction_type", "performed_by", "notes",
+            }
+        assert rows[1]["notes"] == "lab use"
+
+    def test_inventory_marks_pm_not_in_locker_with_cleared_location(
+        self, client, test_devices, tmp_path, monkeypatch, db_session
+    ):
+        """After deletion the Inventory tab shows the PM as not in the locker
+        with an empty Location, and the workbook cell itself is cleared."""
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-001", "Camera", "Locker"],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+        db_session.commit()
+
+        before = client.get("/api/dashboard/inventory").json()
+        row = next(r for r in before if r["pm_number"] == "PM-001")
+        assert row["in_locker"] is True
+
+        resp = client.post(f"/api/dashboard/devices/{test_devices[0].id}/delete")
+        assert resp.status_code == 200
+
+        after = client.get("/api/dashboard/inventory").json()
+        row = next(r for r in after if r["pm_number"] == "PM-001")
+        assert row["in_locker"] is False
+        assert row["location"] in (None, "")
+        # The catalog workbook's Location cell was cleared too.
+        assert (_location_cell(path, "PM-001") or "") == ""
+
+    def test_frontend_wires_delete_with_sse_deleted_guard(self):
+        """dashboard.js and app.js wire permanent deletion; the kiosk SSE
+        device_updated handler closes a detail overlay for deleted units."""
+        dash = _dashboard_js()
+        delete_device = _js_function(dash, "deleteDevicePermanently")
+
+        # The dashboard admin table routes its Delete buttons to the helper,
+        # which POSTs the dashboard delete endpoint.
+        assert "data-delete-device-id" in dash
+        assert "deleteDevicePermanently(" in dash
+        assert "`/api/dashboard/devices/${deviceId}/delete`" in delete_device
+        assert "method: 'POST'" in delete_device
+
+        app = _app_js()
+        delete_registered = _js_function(app, "deleteRegisteredDevice")
+
+        # The kiosk Register Device list wires its Delete button to the helper,
+        # which POSTs the admin delete endpoint.
+        assert (
+            "deleteBtn.addEventListener('click', "
+            "() => { deleteRegisteredDevice(dev); });" in app
+        )
+        assert "`/api/admin/devices/${dev.id}/delete`" in delete_registered
+
+        # The kiosk device_updated SSE guard closes the open detail overlay
+        # when the device it is viewing was deleted.
+        assert (
+            "if (data.deleted && S.selected && S.selected.id === data.device_id)"
+            in app
+        )
+        assert "closeDetail();" in app
 

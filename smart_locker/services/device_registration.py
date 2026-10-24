@@ -13,6 +13,8 @@ Notes: Unknown PM or a missing/locked workbook leaves the database unchanged.
 from __future__ import annotations
 
 import logging
+import sys
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -21,7 +23,9 @@ from config.settings import asset_label, max_locker_slot
 from smart_locker.database.models import Device, DeviceStatus
 from smart_locker.database.repositories import DeviceRepository
 from smart_locker.domain.identifiers import pm_match_key
+from smart_locker.services.locker_service import USER_STATE_LOCK
 from smart_locker.sync.inventory_reader import InventoryReadError, read_inventory
+from smart_locker.sync.location_writeback import clear_deleted_device_location
 from smart_locker.sync.source_import import CatalogReadError, lookup_catalog_by_pm
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,24 @@ class InvalidSlot(Exception):
 
 class SourcePathNotConfigured(Exception):
     """`SMART_LOCKER_SOURCE_EXCEL_PATH` is unset, so no catalog can be read."""
+
+
+class DeviceNotFound(Exception):
+    """The requested locker device ID does not exist in SQLite."""
+
+
+def _cancel_pending_bind_for_device(device_id: int) -> None:
+    """Cancel any armed pending NFC tag bind for ``device_id``."""
+    ctx_mod = sys.modules.get("smart_locker.api.app_context")
+    if ctx_mod is not None:
+        ctx = getattr(ctx_mod, "context", None)
+        lock = getattr(ctx_mod, "pending_state_lock", None)
+        assign_fn = getattr(ctx_mod, "assign_pending_tag_bind", None)
+        if ctx is not None and lock is not None and callable(assign_fn):
+            with lock:
+                pending = getattr(ctx, "pending_tag_bind", None)
+                if pending is not None and getattr(pending, "device_id", None) == device_id:
+                    assign_fn(ctx, None)
 
 
 def _require_valid_slot(locker_slot: int) -> None:
@@ -249,3 +271,47 @@ class DeviceRegistrationService:
 
         schedule_write_location()
         return device
+
+    @staticmethod
+    def delete_registered_device(db: Session, device_id: int) -> dict[str, Any]:
+        """Permanently delete a registered locker device and clear Excel Location.
+
+        Acquires ``USER_STATE_LOCK``, cancels any armed pending NFC tag bind
+        for ``device_id``, detaches transaction logs (backfilling device
+        snapshots and logging a synthetic return if currently borrowed),
+        deletes the ``Device`` row from SQLite, commits, and best-effort
+        clears the device's ``Location`` cell in the catalog Excel.
+
+        Args:
+            db: Active database session.
+            device_id: Primary key ID of the device to delete.
+
+        Returns:
+            Dict with ``id``, ``pm_number``, ``name``, and ``locker_slot``
+            of the deleted device.
+
+        Raises:
+            DeviceNotFound: No device exists with ``device_id``.
+        """
+        with USER_STATE_LOCK:
+            _cancel_pending_bind_for_device(device_id)
+            deleted = DeviceRepository(db).delete_device(device_id)
+            if deleted is None:
+                raise DeviceNotFound("Device not found.")
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+        from config.settings import SOURCE_EXCEL_PATH
+
+        clear_deleted_device_location(SOURCE_EXCEL_PATH, deleted["pm_number"])
+        logger.info(
+            "Deleted registered locker device %s (id=%d, pm=%s, slot=%s).",
+            deleted["name"],
+            deleted["id"],
+            deleted["pm_number"],
+            deleted["locker_slot"],
+        )
+        return deleted

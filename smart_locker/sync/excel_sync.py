@@ -111,7 +111,7 @@ def _build_workbook(engine: Engine) -> Workbook:
 
         for t in transactions:
             user_name = t.user.display_name if t.user else (t.user_name_snapshot or "")
-            device_name = t.device.name if t.device else ""
+            device_name = t.device.name if t.device else (t.device_name_snapshot or "")
             admin_name = t.performed_by.display_name if t.performed_by else ""
             ws2.append([
                 t.timestamp.strftime("%Y-%m-%d %H:%M:%S") if t.timestamp else "",

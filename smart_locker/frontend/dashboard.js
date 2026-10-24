@@ -923,6 +923,9 @@ function renderAdminOverlay() {
       : '';
     const slotAction = `<button type="button" class="admin-tag-btn" data-slot-id="${esc(d.id != null ? String(d.id) : '')}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(d.locker_slot != null ? String(d.locker_slot) : '')}">Slot</button>`;
     const ownerAction = `<button type="button" class="admin-tag-btn" data-pm="${esc(d.pm_number)}" data-owner="${esc(d.borrower_name || '')}" data-in-locker="1">Owner</button>`;
+    const deleteAction = d.id != null
+      ? `<button type="button" class="admin-tag-btn admin-device-delete" data-delete-device-id="${esc(String(d.id))}" data-delete-device-pm="${esc(d.pm_number)}" data-delete-device-name="${esc(d.name)}">Delete Device</button>`
+      : '';
     return `
       <tr>
         <td>${slotCell(d)}</td>
@@ -934,6 +937,7 @@ function renderAdminOverlay() {
           ${unbind}
           ${slotAction}
           ${ownerAction}
+          ${deleteAction}
         </td>
       </tr>
     `;
@@ -1232,6 +1236,46 @@ async function deleteUserPermanently(userId, name, btn) {
 }
 
 
+/**
+ * Permanently delete a registered locker device from SQLite after confirmation.
+ * Frees its locker slot and NFC tag and refreshes Admin, Locker, and Inventory tables.
+ *
+ * @param {number} deviceId - Primary key of the device.
+ * @param {string} pm - Equipment PM number.
+ * @param {string} name - Device display name.
+ * @param {HTMLButtonElement} btn - Button that triggered the action.
+ * @returns {Promise<void>}
+ */
+async function deleteDevicePermanently(deviceId, pm, name, btn) {
+  const status = document.getElementById('admin-tag-status');
+  const label = name ? `${name} (${pm})` : pm;
+  if (!window.confirm(`Delete ${label} from the locker database? Its slot and NFC tag will be freed.`)) return;
+  if (status) status.textContent = '';
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(`/api/dashboard/devices/${deviceId}/delete`, {
+      method: 'POST',
+      headers: dashboardJsonHeaders(),
+    });
+    if (!res.ok) {
+      let detail = 'Could not delete device.';
+      try {
+        const body = await res.json();
+        if (body && body.detail) detail = String(body.detail);
+      } catch (_) { /* keep default */ }
+      if (status) status.textContent = detail;
+      return;
+    }
+    if (status) status.textContent = `Deleted ${label}.`;
+    await Promise.all([fetchAdminTables(), fetchTables()]);
+  } catch (_) {
+    if (status) status.textContent = 'Could not delete device.';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+
 /** Poll timer for a dashboard-armed user card enrollment window. */
 let userBindPollTimer = 0;
 
@@ -1390,6 +1434,15 @@ function initEvents() {
     const deleteUserBtn = e.target.closest('[data-delete-user-id]');
     if (deleteUserBtn) deleteUserPermanently(Number(deleteUserBtn.dataset.deleteUserId),
                                              deleteUserBtn.dataset.deleteUserName || 'user', deleteUserBtn);
+    const deleteDeviceBtn = e.target.closest('[data-delete-device-id]');
+    if (deleteDeviceBtn) {
+      deleteDevicePermanently(
+        Number(deleteDeviceBtn.dataset.deleteDeviceId),
+        deleteDeviceBtn.dataset.deleteDevicePm || '',
+        deleteDeviceBtn.dataset.deleteDeviceName || '',
+        deleteDeviceBtn
+      );
+    }
     const bindUserBtn = e.target.closest('[data-bind-user-name]');
     if (bindUserBtn) armUserCardBind(bindUserBtn.dataset.bindUserName || '',
                                      bindUserBtn.dataset.bindUserId ? Number(bindUserBtn.dataset.bindUserId) : null,

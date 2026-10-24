@@ -1,19 +1,41 @@
 """
 File: test_device_registration.py
 Description: Unit tests for DeviceRegistrationService (registerable catalog
-             listing, register-and-commit with Location write-back) and the
-             dynamic 1..MAX_LOCKER_SLOT ceiling on register/move.
+             listing, register-and-commit with Location write-back), the
+             dynamic 1..MAX_LOCKER_SLOT ceiling on register/move, and
+             permanent device deletion (Plan 08): the row leaves SQLite with
+             slot and tag immediately reusable, transaction history survives
+             via device snapshots, a borrowed unit logs a synthetic return,
+             armed tag binds for the device are cancelled, and the Excel
+             Location cell is cleared or queued for retry.
 Project: smart_locker/tests
 Notes: Run with: python -m pytest tests/test_device_registration.py -v
 """
 
-import pytest
+from types import SimpleNamespace
 
-from smart_locker.database.models import DeviceStatus
-from smart_locker.database.repositories import DeviceRepository
+import pytest
+from openpyxl import load_workbook
+from sqlalchemy import select
+
+import smart_locker.api.app_context as ctx_module
+from smart_locker.api.app_context import PendingTagBind
+from smart_locker.database.models import (
+    Device,
+    DeviceStatus,
+    TransactionLog,
+    TransactionType,
+)
+from smart_locker.database.repositories import (
+    DeviceRepository,
+    TransactionRepository,
+    UserRepository,
+)
+from smart_locker.domain.identifiers import pm_match_key
 from smart_locker.services.device_registration import (
     AlreadyRegistered,
     CatalogUnavailable,
+    DeviceNotFound,
     DeviceRegistrationService,
     InvalidSlot,
     SourcePathNotConfigured,
@@ -227,3 +249,195 @@ class TestDynamicSlotCeiling:
         registered = DeviceRegistrationService.register_and_commit(db_session, "PM-XL", 750)
         assert registered.locker_slot == 750
         assert scheduled == [True]
+
+
+class TestDeleteRegisteredDevice:
+    """DeviceRegistrationService.delete_registered_device (Plan 08)."""
+
+    @staticmethod
+    def _make_device(db_session, **overrides):
+        fields = {
+            "name": "Deletable Scope",
+            "device_type": "scope",
+            "pm_number": "PM-DEL",
+            "locker_slot": 4,
+        }
+        fields.update(overrides)
+        return DeviceRepository.create(db_session, **fields)
+
+    @staticmethod
+    def _make_borrower(db_session):
+        return UserRepository.create(
+            db_session,
+            display_name="Borrower",
+            uid_hmac="hmac-borrower",
+            encrypted_card_uid="encrypted-borrower",
+        )
+
+    def test_deletes_row_frees_slot_and_tag_and_keeps_history_snapshots(
+        self, db_session
+    ):
+        """Deletion removes the row, frees slot + tag for immediate reuse,
+        and preserves borrow/return history via device snapshots."""
+        device = self._make_device(db_session)
+        DeviceRepository.bind_tag(db_session, device, "tag-hmac-del")
+        user = self._make_borrower(db_session)
+        DeviceRepository.borrow(db_session, device, user.id)
+        TransactionRepository.log_borrow(db_session, user.id, device.id)
+        DeviceRepository.return_device(db_session, device)
+        TransactionRepository.log_return(db_session, user.id, device.id)
+
+        deleted = DeviceRegistrationService.delete_registered_device(
+            db_session, device.id
+        )
+
+        assert deleted == {
+            "id": device.id,
+            "pm_number": "PM-DEL",
+            "name": "Deletable Scope",
+            "locker_slot": 4,
+        }
+
+        # The row is completely gone from SQLite devices.
+        db_session.expire_all()
+        assert db_session.get(Device, device.id) is None
+        assert DeviceRepository.find_by_pm(db_session, "PM-DEL") is None
+        count = db_session.connection().exec_driver_sql(
+            "SELECT COUNT(*) FROM devices"
+        ).scalar()
+        assert count == 0
+
+        # Another device can immediately reuse the freed slot and NFC tag.
+        replacement = DeviceRepository.create(
+            db_session,
+            name="Replacement Meter",
+            device_type="meter",
+            pm_number="PM-NEW",
+            locker_slot=4,
+        )
+        DeviceRepository.bind_tag(db_session, replacement, "tag-hmac-del")
+        db_session.flush()
+        assert replacement.locker_slot == 4
+        assert replacement.tag_hmac == "tag-hmac-del"
+
+        # History survives detached from the device with snapshots.
+        logs = db_session.execute(select(TransactionLog)).scalars().all()
+        assert [(t.transaction_type, t.device_id) for t in logs] == [
+            (TransactionType.BORROW, None),
+            (TransactionType.RETURN, None),
+        ]
+        for log in logs:
+            assert log.device_id is None
+            assert log.device_pm_snapshot == "PM-DEL"
+            assert log.device_name_snapshot == "Deletable Scope"
+
+    def test_deleting_borrowed_device_logs_synthetic_return_and_frees_borrow(
+        self, db_session
+    ):
+        """A BORROWED unit logs a synthetic return before deletion and the
+        borrower's active loan count drops to zero."""
+        device = self._make_device(db_session)
+        user = self._make_borrower(db_session)
+        DeviceRepository.borrow(db_session, device, user.id)
+        TransactionRepository.log_borrow(db_session, user.id, device.id)
+        assert DeviceRepository.count_borrowed_by_users(db_session) == {user.id: 1}
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+
+        logs = db_session.execute(select(TransactionLog)).scalars().all()
+        assert [(t.transaction_type, t.notes) for t in logs] == [
+            (TransactionType.BORROW, None),
+            (TransactionType.RETURN, "returned to locker (device deleted)"),
+        ]
+        synthetic = logs[1]
+        assert synthetic.user_id == user.id
+        assert synthetic.performed_by_id is None
+        assert synthetic.device_id is None
+        assert synthetic.device_pm_snapshot == "PM-DEL"
+        assert synthetic.device_name_snapshot == "Deletable Scope"
+
+        # The borrower's loan is freed even though they never returned it.
+        assert DeviceRepository.count_borrowed_by_users(db_session).get(user.id, 0) == 0
+        db_session.expire_all()
+        assert DeviceRepository.get_borrowed_by_user(db_session, user.id) == []
+
+    def test_delete_cancels_armed_pending_tag_bind_for_that_device(
+        self, db_session, monkeypatch
+    ):
+        """An armed sticker-bind window aimed at the deleted device is cancelled."""
+        device = self._make_device(db_session)
+        stub = SimpleNamespace(pending_tag_bind=PendingTagBind(device_id=device.id))
+        monkeypatch.setattr(ctx_module, "context", stub)
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+
+        assert stub.pending_tag_bind is None
+
+    def test_delete_leaves_pending_bind_armed_for_a_different_device(
+        self, db_session, monkeypatch
+    ):
+        """A bind window aimed at another device survives the deletion."""
+        device = self._make_device(db_session)
+        other = self._make_device(db_session, pm_number="PM-OTHER", locker_slot=5)
+        stub = SimpleNamespace(pending_tag_bind=PendingTagBind(device_id=other.id))
+        monkeypatch.setattr(ctx_module, "context", stub)
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+
+        assert stub.pending_tag_bind is not None
+        assert stub.pending_tag_bind.device_id == other.id
+
+    @pytest.mark.parametrize("initial_location", ["Locker", "Borrower"])
+    def test_clears_excel_location_cell_when_workbook_reachable(
+        self, db_session, tmp_path, monkeypatch, initial_location
+    ):
+        """The deleted device's Location cell ('Locker' or borrower name)
+        is cleared to '' in the catalog workbook immediately."""
+        from smart_locker.sync import location_writeback as wb_module
+
+        path = catalog_workbook(tmp_path, [
+            ["Equipment", "Name", "Location"],
+            ["PM-DEL", "Deletable Scope", initial_location],
+        ])
+        monkeypatch.setattr("config.settings.SOURCE_EXCEL_PATH", str(path))
+        device = self._make_device(db_session)
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+
+        ws = load_workbook(path).active
+        assert (ws.cell(row=2, column=3).value or "") == ""
+        # A successful immediate clear does not leave the PM queued.
+        assert pm_match_key("PM-DEL") not in wb_module._pending_cleared_pms
+
+    def test_locked_workbook_never_blocks_deletion_and_queues_retry(
+        self, db_session, tmp_path, monkeypatch, scheduled
+    ):
+        """A missing/locked workbook cannot fail the SQLite deletion; the
+        cleared Location is queued for the next scheduled write-back."""
+        from smart_locker.sync import location_writeback as wb_module
+
+        monkeypatch.setattr(
+            "config.settings.SOURCE_EXCEL_PATH", str(tmp_path / "missing.xlsx")
+        )
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.clear()
+        device = self._make_device(db_session)
+
+        DeviceRegistrationService.delete_registered_device(db_session, device.id)
+
+        # SQLite deletion committed despite the unreachable workbook.
+        db_session.expire_all()
+        assert db_session.get(Device, device.id) is None
+        assert DeviceRepository.find_by_pm(db_session, "PM-DEL") is None
+        # The PM stays queued and a write-back was scheduled for the retry.
+        assert pm_match_key("PM-DEL") in wb_module._pending_cleared_pms
+        assert scheduled == [True]
+
+        # Do not leak the queued key into other tests.
+        with wb_module._scheduled_lock:
+            wb_module._pending_cleared_pms.discard(pm_match_key("PM-DEL"))
+
+    def test_raises_device_not_found_for_unknown_id(self, db_session):
+        """Deleting a device id that does not exist raises DeviceNotFound."""
+        with pytest.raises(DeviceNotFound):
+            DeviceRegistrationService.delete_registered_device(db_session, 99999)

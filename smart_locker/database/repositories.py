@@ -12,7 +12,7 @@ Notes: All write operations call session.flush() to assign IDs immediately
 
 import logging
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
@@ -285,8 +285,11 @@ class DeviceRepository:
 
     Provides lookup by ID and PM number, availability and borrower queries,
     borrow/return state transitions, metadata updates from source imports,
-    and device creation with full field support.
+    device creation with full field support, and permanent device deletion.
     """
+
+    def __init__(self, session: Session | None = None) -> None:
+        self.session = session
 
     @staticmethod
     def find_by_id(session: Session, device_id: int) -> Device | None:
@@ -593,16 +596,86 @@ class DeviceRepository:
             "model", "calibration_due",
         }
         changed = False
+        snapshot_changed = False
         for key, value in kwargs.items():
             if key not in ALLOWED:
                 continue
             if getattr(device, key) != value:
                 setattr(device, key, value)
                 changed = True
+                if key in ("name", "pm_number"):
+                    snapshot_changed = True
         if changed:
+            if snapshot_changed and device.id is not None:
+                TransactionRepository.update_device_snapshots(
+                    session, device.id, device.pm_number, device.name
+                )
             session.flush()
             logger.info("Updated device metadata: %s (pm=%s)", device.name, device.pm_number)
         return changed
+
+    def delete_device(
+        self: Any, device_id: int
+    ) -> dict[str, Any] | None:
+        """Permanently delete a device row, preserving transaction history.
+
+        Supports both ``DeviceRepository.delete_device(session, device_id)``
+        and ``DeviceRepository(session).delete_device(device_id)``. If the
+        device is currently borrowed, logs a synthetic return transaction
+        before detaching all transaction log rows (backfilling
+        ``device_pm_snapshot`` and ``device_name_snapshot`` and setting
+        ``device_id = None``) and deleting the ``Device`` row.
+
+        Args:
+            device_id: Primary key ID of the device to delete.
+
+        Returns:
+            Dict with ``id``, ``pm_number``, ``name``, and ``locker_slot``
+            of the deleted device, or ``None`` if not found.
+        """
+        session: Session = (
+            cast(Session, self.session)
+            if isinstance(self, DeviceRepository)
+            else cast(Session, self)
+        )
+        device = session.get(Device, device_id)
+        if device is None:
+            return None
+
+        meta: dict[str, Any] = {
+            "id": device.id,
+            "pm_number": device.pm_number,
+            "name": device.name,
+            "locker_slot": device.locker_slot,
+        }
+        if (
+            device.status == DeviceStatus.BORROWED
+            and device.current_borrower_id is not None
+        ):
+            TransactionRepository.log_return(
+                session,
+                user_id=device.current_borrower_id,
+                device_id=device.id,
+                notes="returned to locker (device deleted)",
+                device_pm_snapshot=device.pm_number,
+                device_name_snapshot=device.name,
+            )
+            DeviceRepository.return_device(session, device)
+
+        TransactionRepository.detach_device_transactions(
+            session, device.id, device.pm_number, device.name
+        )
+        session.flush()
+        session.expire(device)
+        session.delete(device)
+        session.flush()
+        logger.info(
+            "Deleted device: %s (id=%d, pm=%s)",
+            meta["name"],
+            meta["id"],
+            meta["pm_number"],
+        )
+        return meta
 
     @staticmethod
     def find_by_model(session: Session, model: str) -> list[Device]:
@@ -749,21 +822,25 @@ class TransactionRepository:
     def log_borrow(
         session: Session,
         user_id: int | None,
-        device_id: int,
+        device_id: int | None,
         notes: str | None = None,
         performed_by_id: int | None = None,
         user_name_snapshot: str | None = None,
+        device_pm_snapshot: str | None = None,
+        device_name_snapshot: str | None = None,
     ) -> TransactionLog:
         """Record a borrow transaction, optionally with admin performer.
 
         Args:
             session: Active database session.
             user_id: ID of the borrowing user (or None if detached).
-            device_id: ID of the borrowed device.
+            device_id: ID of the borrowed device (or None if detached).
             notes: Optional notes for the transaction.
             performed_by_id: ID of the admin who assigned the loan on behalf
                 of the borrower (None if self-borrow).
             user_name_snapshot: Optional snapshot of borrower display name.
+            device_pm_snapshot: Optional snapshot of device PM number.
+            device_name_snapshot: Optional snapshot of device display name.
 
         Returns:
             Created TransactionLog entry.
@@ -771,10 +848,21 @@ class TransactionRepository:
         if user_name_snapshot is None and user_id is not None:
             user = session.get(User, user_id)
             user_name_snapshot = user.display_name if user is not None else None
+        if (
+            device_pm_snapshot is None or device_name_snapshot is None
+        ) and device_id is not None:
+            device = session.get(Device, device_id)
+            if device is not None:
+                if device_pm_snapshot is None:
+                    device_pm_snapshot = device.pm_number
+                if device_name_snapshot is None:
+                    device_name_snapshot = device.name
         txn = TransactionLog(
             user_id=user_id,
             user_name_snapshot=user_name_snapshot,
             device_id=device_id,
+            device_pm_snapshot=device_pm_snapshot,
+            device_name_snapshot=device_name_snapshot,
             transaction_type=TransactionType.BORROW,
             notes=notes,
             performed_by_id=performed_by_id,
@@ -783,34 +871,38 @@ class TransactionRepository:
         session.flush()
         if performed_by_id is not None:
             logger.info(
-                "Logged BORROW: user=%s device=%d (admin=%d)",
+                "Logged BORROW: user=%s device=%s (admin=%d)",
                 user_id,
                 device_id,
                 performed_by_id,
             )
         else:
-            logger.info("Logged BORROW: user=%s device=%d", user_id, device_id)
+            logger.info("Logged BORROW: user=%s device=%s", user_id, device_id)
         return txn
 
     @staticmethod
     def log_return(
         session: Session,
         user_id: int | None,
-        device_id: int,
+        device_id: int | None,
         notes: str | None = None,
         performed_by_id: int | None = None,
         user_name_snapshot: str | None = None,
+        device_pm_snapshot: str | None = None,
+        device_name_snapshot: str | None = None,
     ) -> TransactionLog:
         """Record a return transaction, optionally with admin performer.
 
         Args:
             session: Active database session.
             user_id: ID of the original borrower (or None if detached/deleted).
-            device_id: ID of the returned device.
+            device_id: ID of the returned device (or None if detached/deleted).
             notes: Optional notes for the transaction.
             performed_by_id: ID of the admin who performed the return on
                 behalf of the borrower (None if self-return).
             user_name_snapshot: Optional snapshot of borrower display name.
+            device_pm_snapshot: Optional snapshot of device PM number.
+            device_name_snapshot: Optional snapshot of device display name.
 
         Returns:
             Created TransactionLog entry.
@@ -818,10 +910,21 @@ class TransactionRepository:
         if user_name_snapshot is None and user_id is not None:
             user = session.get(User, user_id)
             user_name_snapshot = user.display_name if user is not None else None
+        if (
+            device_pm_snapshot is None or device_name_snapshot is None
+        ) and device_id is not None:
+            device = session.get(Device, device_id)
+            if device is not None:
+                if device_pm_snapshot is None:
+                    device_pm_snapshot = device.pm_number
+                if device_name_snapshot is None:
+                    device_name_snapshot = device.name
         txn = TransactionLog(
             user_id=user_id,
             user_name_snapshot=user_name_snapshot,
             device_id=device_id,
+            device_pm_snapshot=device_pm_snapshot,
+            device_name_snapshot=device_name_snapshot,
             transaction_type=TransactionType.RETURN,
             notes=notes,
             performed_by_id=performed_by_id,
@@ -830,13 +933,13 @@ class TransactionRepository:
         session.flush()
         if performed_by_id is not None:
             logger.info(
-                "Logged RETURN: user=%s device=%d (admin=%d)",
+                "Logged RETURN: user=%s device=%s (admin=%d)",
                 user_id,
                 device_id,
                 performed_by_id,
             )
         else:
-            logger.info("Logged RETURN: user=%s device=%d", user_id, device_id)
+            logger.info("Logged RETURN: user=%s device=%s", user_id, device_id)
         return txn
 
     @staticmethod
@@ -902,6 +1005,44 @@ class TransactionRepository:
             update(TransactionLog)
             .where(TransactionLog.performed_by_id == user_id)
             .values(performed_by_id=None)
+        )
+        session.flush()
+
+    @staticmethod
+    def update_device_snapshots(
+        session: Session, device_id: int, pm_number: str, device_name: str
+    ) -> None:
+        """Keep device snapshots in sync when device metadata is updated."""
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.device_id == device_id)
+            .values(
+                device_pm_snapshot=pm_number,
+                device_name_snapshot=device_name,
+            )
+        )
+        session.flush()
+
+    @staticmethod
+    def detach_device_transactions(
+        session: Session, device_id: int, pm_number: str, device_name: str
+    ) -> None:
+        """Snapshot device PM/name and null out ``device_id`` on transaction logs.
+
+        Args:
+            session: Active database session.
+            device_id: ID of the device being deleted.
+            pm_number: PM number to preserve in ``device_pm_snapshot``.
+            device_name: Device name to preserve in ``device_name_snapshot``.
+        """
+        session.execute(
+            update(TransactionLog)
+            .where(TransactionLog.device_id == device_id)
+            .values(
+                device_pm_snapshot=pm_number,
+                device_name_snapshot=device_name,
+                device_id=None,
+            )
         )
         session.flush()
 

@@ -2239,6 +2239,15 @@ body::after {
 }
 .bind-row-actions button.bind-unbind { color: var(--text-muted); }
 
+.bind-row-actions button.bind-delete {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: var(--danger);
+}
+.bind-row-actions button.bind-delete:hover {
+  border-color: var(--danger);
+  background: var(--danger-dim);
+}
+
 .bind-add-open {
   font-family: var(--font-display);
   font-size: 0.85rem;

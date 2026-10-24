@@ -2899,6 +2899,12 @@ async function populateBindList(refresh) {
       unbindBtn.addEventListener('click', () => { unbindDeviceTag(dev); });
       actions.appendChild(unbindBtn);
     }
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'bind-delete';
+    deleteBtn.textContent = 'Delete';
+    deleteBtn.addEventListener('click', () => { deleteRegisteredDevice(dev); });
+    actions.appendChild(deleteBtn);
 
     row.appendChild(info);
     row.appendChild(pill);
@@ -3631,6 +3637,42 @@ async function unbindDeviceTag(dev) {
 }
 
 /**
+ * Permanently delete a registered device from the locker database after
+ * confirmation, freeing its locker slot and NFC tag. Refreshes the bind list
+ * and the kiosk grids so freed slots show immediately.
+ * @param {Object} dev - Device row (id, name, pm_number).
+ * @returns {Promise<void>}
+ */
+async function deleteRegisteredDevice(dev) {
+  if (!confirm(`Delete ${dev.name} (${dev.pm_number}) from the locker database? Its slot and NFC tag will be freed.`)) {
+    return;
+  }
+  if (USE_DEMO) {
+    bindDevices = bindDevices.filter(d => d.id !== dev.id);
+    resetSlotGrid('bind-slot-grid');
+    resetSlotGrid('bind-change-slot-grid');
+    populateBindList(false);
+    showToast(`Deleted ${dev.name} (${dev.pm_number})`, 'success');
+    return;
+  }
+  try {
+    const res = await fetch(`/api/admin/devices/${dev.id}/delete`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || 'Delete failed', 'error');
+      return;
+    }
+    resetSlotGrid('bind-slot-grid');
+    resetSlotGrid('bind-change-slot-grid');
+    showToast(`Deleted ${dev.name} (${dev.pm_number})`, 'success');
+    await populateBindList();
+    if (S.user) await refreshAfterDeviceAction({});
+  } catch (_) {
+    showToast('Delete failed', 'error');
+  }
+}
+
+/**
  * Handle tag_bind_success SSE: show success, then return to the list.
  * @param {Object} data - SSE payload with device_name / pm_number.
  */
@@ -4074,9 +4116,14 @@ function connectSSE() {
     handleTagBindFailed(JSON.parse(e.data));
   });
 
-  source.addEventListener('device_updated', () => {
+  source.addEventListener('device_updated', e => {
     if (S.updating) return;
-    // Owner/slot edited from the dashboard or admin API — pull fresh rows so
+    let data = {};
+    try { data = JSON.parse(e.data || '{}'); } catch (_) {}
+    if (data.deleted && S.selected && S.selected.id === data.device_id) {
+      closeDetail();
+    }
+    // Owner/slot/delete edited from the dashboard or admin API — pull fresh rows so
     // an open grid and the Register Device manage list do not go stale.
     if (S.user) refreshAfterDeviceAction({});
     const overlay = document.getElementById('overlay-register-device');

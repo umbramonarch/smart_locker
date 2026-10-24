@@ -196,74 +196,48 @@ def _snapshot_select_expr(cur: sqlite3.Cursor) -> str:
     return "NULL"
 
 
-def _migrate_transaction_logs(
-    con: sqlite3.Connection, cur: sqlite3.Cursor
-) -> None:
-    """Migrate ``transaction_logs`` for permanent user deletion support.
+def _device_pm_snapshot_select_expr(cur: sqlite3.Cursor) -> str:
+    """Return the SQL expression used to populate ``device_pm_snapshot``."""
+    has_snapshot_col = _column_exists(
+        cur, "transaction_logs", "device_pm_snapshot"
+    )
+    has_devices_col = _table_exists(cur, "devices") and _column_exists(
+        cur, "devices", "pm_number"
+    )
+    if has_devices_col and has_snapshot_col:
+        return (
+            "COALESCE(tl.device_pm_snapshot, "
+            "(SELECT d.pm_number FROM devices d WHERE d.id = tl.device_id))"
+        )
+    if has_devices_col:
+        return "(SELECT d.pm_number FROM devices d WHERE d.id = tl.device_id)"
+    if has_snapshot_col:
+        return "tl.device_pm_snapshot"
+    return "NULL"
 
-    Rebuilds ``transaction_logs`` when ``user_id`` is NOT NULL so ``user_id``
-    and ``performed_by_id`` use ``ON DELETE SET NULL``, backfills
-    ``user_name_snapshot`` from ``users.display_name``, and ensures
-    ``ix_transaction_logs_timestamp`` exists.
 
-    Args:
-        con: Active SQLite connection.
-        cur: Active SQLite cursor.
-    """
-    if not _table_exists(cur, "transaction_logs"):
-        return
+def _device_name_snapshot_select_expr(cur: sqlite3.Cursor) -> str:
+    """Return the SQL expression used to populate ``device_name_snapshot``."""
+    has_snapshot_col = _column_exists(
+        cur, "transaction_logs", "device_name_snapshot"
+    )
+    has_devices_col = _table_exists(cur, "devices") and _column_exists(
+        cur, "devices", "name"
+    )
+    if has_devices_col and has_snapshot_col:
+        return (
+            "COALESCE(tl.device_name_snapshot, "
+            "(SELECT d.name FROM devices d WHERE d.id = tl.device_id))"
+        )
+    if has_devices_col:
+        return "(SELECT d.name FROM devices d WHERE d.id = tl.device_id)"
+    if has_snapshot_col:
+        return "tl.device_name_snapshot"
+    return "NULL"
 
-    if _column_is_not_null(cur, "transaction_logs", "user_id"):
-        snapshot_expr = _snapshot_select_expr(cur)
-        cur.execute("PRAGMA foreign_keys = OFF")
-        try:
-            cur.execute("BEGIN IMMEDIATE")
-            cur.execute("""
-                CREATE TABLE transaction_logs_new (
-                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-                    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-                    device_id INTEGER NOT NULL REFERENCES devices(id),
-                    transaction_type VARCHAR(6) NOT NULL,
-                    timestamp DATETIME NOT NULL,
-                    notes TEXT,
-                    performed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-                    user_name_snapshot VARCHAR(100)
-                )
-            """)
-            cur.execute(
-                f"""
-                INSERT INTO transaction_logs_new (
-                    id, user_id, device_id, transaction_type,
-                    timestamp, notes, performed_by_id, user_name_snapshot
-                )
-                SELECT
-                    tl.id, tl.user_id, tl.device_id, tl.transaction_type,
-                    tl.timestamp, tl.notes, tl.performed_by_id,
-                    {snapshot_expr}
-                FROM transaction_logs tl
-                """  # noqa: S608
-            )
-            cur.execute("DROP TABLE transaction_logs")
-            cur.execute(
-                "ALTER TABLE transaction_logs_new RENAME TO transaction_logs"
-            )
-            cur.execute(
-                "CREATE INDEX ix_transaction_logs_timestamp "
-                "ON transaction_logs (timestamp)"
-            )
-            con.commit()
-            print(
-                "  REBUILD transaction_logs "
-                "(user_id -> nullable, +user_name_snapshot)"
-            )
-        except Exception:
-            con.rollback()
-            raise
-        finally:
-            cur.execute("PRAGMA foreign_keys = ON")
-        return
 
-    print("  SKIP  transaction_logs.user_id (already nullable)")
+def _ensure_transaction_log_snapshots(cur: sqlite3.Cursor) -> None:
+    """Add and backfill any missing snapshot columns on ``transaction_logs``."""
     if not _column_exists(cur, "transaction_logs", "user_name_snapshot"):
         cur.execute(
             "ALTER TABLE transaction_logs "
@@ -282,6 +256,137 @@ def _migrate_transaction_logs(
         print("  ADD   transaction_logs.user_name_snapshot VARCHAR(100)")
     else:
         print("  SKIP  transaction_logs.user_name_snapshot (already exists)")
+
+    has_devices = _table_exists(cur, "devices")
+    if not _column_exists(cur, "transaction_logs", "device_pm_snapshot"):
+        cur.execute(
+            "ALTER TABLE transaction_logs "
+            "ADD COLUMN device_pm_snapshot VARCHAR(50)"
+        )
+        if has_devices and _column_exists(cur, "devices", "pm_number"):
+            cur.execute("""
+                UPDATE transaction_logs
+                SET device_pm_snapshot = (
+                    SELECT d.pm_number
+                    FROM devices d
+                    WHERE d.id = transaction_logs.device_id
+                )
+                WHERE device_pm_snapshot IS NULL AND device_id IS NOT NULL
+            """)
+        print("  ADD   transaction_logs.device_pm_snapshot VARCHAR(50)")
+    else:
+        print("  SKIP  transaction_logs.device_pm_snapshot (already exists)")
+
+    if not _column_exists(cur, "transaction_logs", "device_name_snapshot"):
+        cur.execute(
+            "ALTER TABLE transaction_logs "
+            "ADD COLUMN device_name_snapshot VARCHAR(200)"
+        )
+        if has_devices and _column_exists(cur, "devices", "name"):
+            cur.execute("""
+                UPDATE transaction_logs
+                SET device_name_snapshot = (
+                    SELECT d.name
+                    FROM devices d
+                    WHERE d.id = transaction_logs.device_id
+                )
+                WHERE device_name_snapshot IS NULL AND device_id IS NOT NULL
+            """)
+        print("  ADD   transaction_logs.device_name_snapshot VARCHAR(200)")
+    else:
+        print("  SKIP  transaction_logs.device_name_snapshot (already exists)")
+
+
+def _migrate_transaction_logs(
+    con: sqlite3.Connection, cur: sqlite3.Cursor
+) -> None:
+    """Migrate ``transaction_logs`` for permanent user and device deletion.
+
+    Rebuilds ``transaction_logs`` when ``user_id`` or ``device_id`` is
+    NOT NULL so ``user_id``, ``device_id``, and ``performed_by_id`` use
+    ``ON DELETE SET NULL``, backfills ``user_name_snapshot``,
+    ``device_pm_snapshot``, and ``device_name_snapshot``, and ensures
+    ``ix_transaction_logs_timestamp`` exists.
+
+    Args:
+        con: Active SQLite connection.
+        cur: Active SQLite cursor.
+    """
+    if not _table_exists(cur, "transaction_logs"):
+        return
+
+    user_notnull = _column_is_not_null(cur, "transaction_logs", "user_id")
+    device_notnull = _column_is_not_null(cur, "transaction_logs", "device_id")
+
+    if user_notnull or device_notnull:
+        if not user_notnull:
+            print("  SKIP  transaction_logs.user_id (already nullable)")
+        had_user_snapshot = _column_exists(
+            cur, "transaction_logs", "user_name_snapshot"
+        )
+        had_ts_index = _index_exists(cur, "ix_transaction_logs_timestamp")
+        snapshot_expr = _snapshot_select_expr(cur)
+        dev_pm_expr = _device_pm_snapshot_select_expr(cur)
+        dev_name_expr = _device_name_snapshot_select_expr(cur)
+        cur.execute("PRAGMA foreign_keys = OFF")
+        try:
+            cur.execute("BEGIN IMMEDIATE")
+            cur.execute("""
+                CREATE TABLE transaction_logs_new (
+                    id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+                    transaction_type VARCHAR(6) NOT NULL,
+                    timestamp DATETIME NOT NULL,
+                    notes TEXT,
+                    performed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                    user_name_snapshot VARCHAR(100),
+                    device_pm_snapshot VARCHAR(50),
+                    device_name_snapshot VARCHAR(200)
+                )
+            """)
+            cur.execute(
+                f"""
+                INSERT INTO transaction_logs_new (
+                    id, user_id, device_id, transaction_type,
+                    timestamp, notes, performed_by_id,
+                    user_name_snapshot, device_pm_snapshot, device_name_snapshot
+                )
+                SELECT
+                    tl.id, tl.user_id, tl.device_id, tl.transaction_type,
+                    tl.timestamp, tl.notes, tl.performed_by_id,
+                    {snapshot_expr}, {dev_pm_expr}, {dev_name_expr}
+                FROM transaction_logs tl
+                """  # noqa: S608
+            )
+            cur.execute("DROP TABLE transaction_logs")
+            cur.execute(
+                "ALTER TABLE transaction_logs_new RENAME TO transaction_logs"
+            )
+            cur.execute(
+                "CREATE INDEX ix_transaction_logs_timestamp "
+                "ON transaction_logs (timestamp)"
+            )
+            con.commit()
+            print(
+                "  REBUILD transaction_logs "
+                "(user_id -> nullable, +user_name_snapshot) "
+                "(device_id -> nullable, +device_pm_snapshot, +device_name_snapshot)"
+            )
+            if not user_notnull and not had_user_snapshot:
+                print("  ADD   transaction_logs.user_name_snapshot VARCHAR(100)")
+            if not user_notnull and not had_ts_index:
+                print("  CREATE INDEX ix_transaction_logs_timestamp")
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            cur.execute("PRAGMA foreign_keys = ON")
+        return
+
+    print("  SKIP  transaction_logs.user_id (already nullable)")
+    print("  SKIP  transaction_logs.device_id (already nullable)")
+    _ensure_transaction_log_snapshots(cur)
 
     if not _index_exists(cur, "ix_transaction_logs_timestamp"):
         cur.execute(

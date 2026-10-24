@@ -54,6 +54,7 @@ _IO_TIMEOUT_SECONDS = 8.0
 _excel_writer_lock = threading.Lock()
 _scheduled_lock = threading.Lock()
 _scheduled_threads: list[threading.Thread] = []
+_pending_cleared_pms: set[str] = set()
 
 
 class _StaleWorkbook(Exception):
@@ -186,21 +187,32 @@ def _cell_text(value: Any) -> str:
 def _wanted_by_pm(session: Session) -> dict[str, str]:
     """Build PM → Location text for every locker device.
 
+    Includes any pending cleared PMs from recently deleted devices whose
+    Excel ``Location`` cell could not yet be cleared, unless that PM has
+    since been re-registered.
+
     Args:
         session: Active database session (autoflush sees in-request borrows).
 
     Returns:
         Mapping of stripped PM number to the location string to write.
     """
-    wanted: dict[str, str] = {}
+    with _scheduled_lock:
+        wanted: dict[str, str] = {key: "" for key in _pending_cleared_pms}
     for device in DeviceRepository.list_all(session):
         pm = (device.pm_number or "").strip()
         if not pm:
             continue
+        key = pm_match_key(pm)
+        if not key:
+            continue
+        with _scheduled_lock:
+            _pending_cleared_pms.discard(key)
         loc = _location_value(device)
         if loc is None:
+            wanted.pop(key, None)
             continue
-        wanted[pm_match_key(pm)] = loc
+        wanted[key] = loc
     return wanted
 
 
@@ -333,6 +345,19 @@ def _write_once(path: Path, wanted: dict[str, str]) -> WritebackResult:
             dest_path.unlink(missing_ok=True)
 
 
+def _discard_cleared_pms(
+    live: dict[str, str], res: WritebackResult
+) -> None:
+    """Remove successfully written cleared PMs from ``_pending_cleared_pms``."""
+    if res.error is not None:
+        return
+    cleared = [k for k, v in live.items() if v == ""]
+    if cleared:
+        with _scheduled_lock:
+            for k in cleared:
+                _pending_cleared_pms.discard(k)
+
+
 def write_location_values(
     source_path: str | Path, wanted: dict[str, str], *, engine: Engine | None = None
 ) -> WritebackResult:
@@ -377,7 +402,9 @@ def write_location_values(
                 if engine is not None:
                     with Session(engine) as session:
                         live = _wanted_by_pm(session)
-                return _write_once(path, live)
+                res = _write_once(path, live)
+                _discard_cleared_pms(live, res)
+                return res
 
         try:
             for attempt in range(1, _MAX_RETRIES + 1):
@@ -488,6 +515,40 @@ def write_location_value(
     if not pm:
         return WritebackResult(error="no_pm")
     return write_location_values(source_path, {pm: (value or "").strip()})
+
+
+def clear_deleted_device_location(
+    source_path: str | Path | None, pm_number: str
+) -> WritebackResult:
+    """Clear a deleted device's Location cell in Excel, queueing retry on failure.
+
+    Best-effort helper called after a device is permanently deleted from
+    SQLite. If the workbook is currently locked or unreachable, the PM key
+    remains in ``_pending_cleared_pms`` and a background write-back is
+    scheduled so the next successful write-back clears the cell.
+
+    Args:
+        source_path: Path to ``device-list.xlsx`` (or None/empty if unconfigured).
+        pm_number: Equipment number of the deleted device.
+
+    Returns:
+        WritebackResult from the immediate clearing attempt.
+    """
+    pm = (pm_number or "").strip()
+    key = pm_match_key(pm)
+    if not key:
+        return WritebackResult(error="no_pm")
+    if not source_path or not str(source_path).strip():
+        return WritebackResult(error="unconfigured")
+    with _scheduled_lock:
+        _pending_cleared_pms.add(key)
+    res = write_location_value(source_path, pm, "")
+    if res.error is None:
+        with _scheduled_lock:
+            _pending_cleared_pms.discard(key)
+    else:
+        schedule_write_location()
+    return res
 
 
 def write_location(session: Session, source_path: str | Path) -> WritebackResult:
