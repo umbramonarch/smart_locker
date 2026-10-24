@@ -317,9 +317,10 @@ def set_owner(
     if written.skipped and written.written == 0 and written.unchanged == 0:
         raise UnknownPm(f"{pm} is not in the catalog Excel.")
 
-    # The direct write just set this PM's Location cell, so any queued
-    # deleted-device clear for the same PM is stale and must not overwrite
-    # the new owner on a later scheduled write-back.
+    # write_location_value already dropped any queued deleted-device clear
+    # for this PM under the writer lock on success; repeat it here as a
+    # no-op safety net so the stale clear can never overwrite the new owner
+    # on a later scheduled write-back.
     discard_pending_cleared_pm(pm)
 
     logger.info("Dashboard owner: %s → %s.", pm, name)

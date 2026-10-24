@@ -16,7 +16,9 @@ import logging
 import threading
 from dataclasses import dataclass, field
 
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import ObjectDeletedError
 
 from config.settings import max_borrows
 from smart_locker.auth.session_manager import UserSession
@@ -69,6 +71,41 @@ def _write_location(db_session: Session) -> None:
     schedule_write_location()
 
 
+def _find_device_fresh(db_session: Session, device_id: int) -> Device | None:
+    """Re-read the device row while the caller holds ``USER_STATE_LOCK``.
+
+    ``DeviceRepository.find_by_id`` is ``session.get``, which returns the
+    identity-map instance the tap router already loaded with
+    ``find_by_tag_hmac`` before this lock was acquired — with no re-read.
+    A dashboard owner edit or device deletion that committed while this
+    thread waited on the lock must be visible before the loan state
+    changes (wrong RETURN attribution, or a ``StaleDataError`` flush
+    against a deleted row), so the row is refreshed here. A row deleted
+    in the meantime is reported as ``None`` — treated as not found —
+    instead of raising.
+
+    Args:
+        db_session: Active database session.
+        device_id: Device primary key.
+
+    Returns:
+        The refreshed Device, or None when the row no longer exists.
+    """
+    device = DeviceRepository.find_by_id(db_session, device_id)
+    if device is None:
+        return None
+    try:
+        db_session.refresh(device)
+    except (InvalidRequestError, ObjectDeletedError):
+        logger.warning(
+            "Device %d was deleted while a locker operation waited on the "
+            "state lock; treating it as not found.",
+            device_id,
+        )
+        return None
+    return device
+
+
 class LockerService:
     """Business logic for device borrow and return operations.
 
@@ -117,6 +154,8 @@ class LockerService:
 
         # The session keeps a user snapshot. Re-read it so a removal that
         # completed before this locked operation cannot create a new loan.
+        # The device is re-read too: the tap router loaded it before the
+        # lock, and session.get would return that stale identity-map row.
         user = db_session.get(User, user_session.user.id)
         if user is None or not user.is_active:
             logger.warning(
@@ -125,7 +164,7 @@ class LockerService:
             )
             return LoanOutcome(False, "user is no longer active")
 
-        device = DeviceRepository.find_by_id(db_session, device_id)
+        device = _find_device_fresh(db_session, device_id)
         if device is None:
             logger.warning("Borrow failed: device %d not found.", device_id)
             return LoanOutcome(False)
@@ -232,7 +271,7 @@ class LockerService:
                 logger.warning("Return attempted with expired session.")
                 return False, "Session expired — tap your card again."
 
-            device = DeviceRepository.find_by_id(db_session, device_id)
+            device = _find_device_fresh(db_session, device_id)
             if device is None:
                 logger.warning("Return failed: device %d not found.", device_id)
                 return False, "Device not found."
@@ -308,12 +347,20 @@ class LockerService:
         user_session: UserSession,
         device: Device | None,
     ) -> LoanOutcome:
-        """Preflight a handover: truthy when a transfer to this session may proceed.
+        """Preflight a direct transfer: truthy when it may proceed.
+
+        The kiosk NFC flow no longer transfers in one step — it uses the
+        two-step Return → Borrow flow (``tap_router._auto_intent``: first
+        tap returns the device, next tap borrows it). This preflight (and
+        ``transfer_device`` below) is retained for the direct
+        ``POST /api/devices/{id}/transfer`` API endpoint, which atomically
+        returns the device for the original borrower and borrows it for
+        the session user.
 
         Runs the same refusal ladder as ``transfer_device`` in the same order
         — expired session, missing device, not borrowed, already held, no
-        recorded borrower, borrow limit — so a caller can refuse before
-        offering the handover prompt.
+        recorded borrower, borrow limit — so an API caller can refuse
+        without mutating anything.
 
         Args:
             db_session: Active database session.
@@ -395,6 +442,10 @@ class LockerService:
         only current_borrower_id changes. Enforces the new user's borrow
         limit and attaches calibration warning metadata on the outcome.
 
+        The kiosk NFC flow uses the two-step Return → Borrow flow and no
+        longer calls this; it is retained for the direct
+        ``POST /api/devices/{id}/transfer`` API endpoint.
+
         Args:
             db_session: Active database session.
             user_session: Current authenticated user session.
@@ -426,7 +477,7 @@ class LockerService:
             )
             return LoanOutcome(False, "user is no longer active")
 
-        device = DeviceRepository.find_by_id(db_session, device_id)
+        device = _find_device_fresh(db_session, device_id)
         outcome = LockerService.check_transfer(db_session, user_session, device)
         if not outcome:
             return outcome
@@ -513,7 +564,7 @@ class LockerService:
             True if return succeeded, False otherwise.
         """
         with USER_STATE_LOCK:
-            device = DeviceRepository.find_by_id(db_session, device_id)
+            device = _find_device_fresh(db_session, device_id)
             if device is None:
                 logger.warning(
                     "Unattended return failed: device %d not found.", device_id

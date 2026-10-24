@@ -927,7 +927,9 @@ and **Display** shows what the Riverdi is displaying (view only). Kiosk colours,
 cursor and scroll. Tap the dashboard clock **5× within 8 s** to open all registered users
 (showing Card Enrolled / Pending Card / Inactive badges, borrowed count, per-row
 **Rename**, **Role**, **Bind card**, **Deactivate** / **Reactivate**, and permanent
-**Delete**), the last 500 transactions, and NFC unbind / arm-bind / owner edit
+**Delete**), the last 500 transactions (a **PM Number** column honoring
+`SMART_LOCKER_ASSET_LABEL` plus a live search filter over PM number, device, user, and
+type), and NFC unbind / arm-bind / owner edit
 in the client. Tag binds still complete at the kiosk: tap the sticker on the
 locker reader. If `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` are set,
 startup writes `dashboard.url` on the share so a double-click opens the live page.
@@ -1299,7 +1301,7 @@ Server-Sent Events (SSE) stream (`sse.py`) that bridges card taps to the browser
 | `POST` | `/api/dashboard/bind-tag` | Arm 60s NFC bind for a locker PM (public; tap at the reader) |
 | `POST` | `/api/dashboard/unbind-tag` | Clear sticker HMAC on a locker PM (public) |
 | `POST` | `/api/kiosk/display` | Kiosk heartbeat of the current screen |
-| `GET` | `/api/dashboard/transactions` | Transaction history, last 500 (public) |
+| `GET` | `/api/dashboard/transactions` | Transaction history (public) — `?limit=` 1..1000, default 500; rows carry `pm_number` (falls back to the deleted-device snapshot) |
 | `GET` | `/api/dashboard/users` | Registered-users list (public) |
 | `POST` | `/api/dashboard/users/{user_id}/name` | Rename a user (public; trims 1..100 chars, duplicate names 409, Excel Location updates on write-back) |
 | `POST` | `/api/dashboard/users/{user_id}/role` | Set a user's role to `admin`/`user` (public; demoting the last active admin is 409) |
@@ -1318,7 +1320,7 @@ and `GET /api/dashboard/inventory` carry the same calibration fields.
 
 **Calibration warning:** before the due date the unit shows a due-soon badge and
 borrows normally (`SMART_LOCKER_CALIBRATION_WARN_DAYS`, default 14, sets the window).
-On the due date and after, borrow and handover remain allowed with a prominent
+On the due date and after, borrow and transfer remain allowed with a prominent
 `calibration_warning` in the UI, API/SSE payloads, and `TransactionLog.notes`;
 return always works.
 
@@ -1336,10 +1338,12 @@ The sticker UID is stored only as `devices.tag_hmac` (HMAC-SHA256, same key as w
 The raw UID is never stored or logged. `devices.barcode` is an unused leftover column
 (not imported, not exported, not on the API).
 
-**Flow:** tap work card → tap the sticker (or pick on screen). Auto-intent: available →
-borrow (with a calibration warning when due today or overdue); borrowed by you → return;
-borrowed by someone else → handover prompt (or admin return-on-behalf); maintenance → fail.
-The session stays open. A **work-card** tap
+**Flow:** tap work card → tap the sticker (or pick on screen). Auto-intent is a two-step
+Return → Borrow flow: available → borrow (with a calibration warning when due today or
+overdue); borrowed by **anyone** → the first tap returns it — the original borrower is
+credited on the transaction log and `performed_by` records the tapping user — and the very
+next tap (theirs or anyone else's) borrows it under the logged-in user; maintenance → fail.
+There is no one-step handover prompt. The session stays open. A **work-card** tap
 still logs out; a device tag does not. An unknown UID while logged in stays logged in.
 
 **Register Device** (hidden admin panel): pick the unit (or enter **PM**), pick a **slot** — an occupied one is fine — tap the
@@ -1353,7 +1357,7 @@ There is no USB barcode scanner and no `GET /api/devices/barcode/{barcode}`.
 
 ## 16. Future improvements
 
-- **Calibration-due notifications** — dates warn on borrow/handover and badge the kiosk card and dashboard cells; a proactive reminder system is not.
+- **Calibration-due notifications** — dates warn on borrow/transfer and badge the kiosk card and dashboard cells; a proactive reminder system is not.
 - **Full admin web panel** — edit users/devices from the browser (today: dashboard owner edit + the 5-tap overlay for users/logs/NFC, + the kiosk's hidden admin panel).
 - **MIFARE sector reading** — APDU commands exist in `nfc/apdu.py` but aren't wired in.
 - **Multi-reader support** — currently the first matching reader is used.

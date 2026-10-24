@@ -15,6 +15,8 @@ from pathlib import Path
 
 from smart_locker.auth.session_manager import SessionManager, UserSession
 from smart_locker.auth.tap_router import bind_uid_to_device, handle_insert
+from smart_locker.database.engine import get_session_factory
+from smart_locker.database.models import Device, TransactionType
 from smart_locker.database.repositories import (
     DeviceRepository,
     TransactionRepository,
@@ -485,4 +487,145 @@ def test_return_device_allow_other_borrower_records_performed_by(
     assert len(txns) == 2
     assert txns[0].user_id == user_a.id
     assert txns[0].performed_by_id == user_b.id
+
+
+def _delete_device_concurrently(device: Device) -> None:
+    """Simulate a dashboard thread deleting ``device`` while a tap waits.
+
+    Uses a second Session on the shared engine so the deletion commits
+    outside the tap session's identity map, exactly like USER_STATE_LOCK
+    concurrency in production (tap_router loads the Device before the lock).
+    """
+    other = get_session_factory()()
+    try:
+        assert DeviceRepository.delete_device(other, device.id) is not None
+        other.commit()
+    finally:
+        other.close()
+
+
+def test_return_after_concurrent_device_delete_is_treated_as_not_found(
+    db_session,
+) -> None:
+    """A device deleted while a tap waited on USER_STATE_LOCK is re-read and
+    reported as not found instead of returning a stale identity-map row."""
+    user_a = _create_user(db_session, "Original Holder")
+    colleague = _create_user(db_session, "Colleague Returner")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_a = SessionManager().start_session(user_a)
+    assert LockerService.borrow_device(db_session, sess_a, dev.id).success is True
+
+    # The tap router loaded the device before LockerService took the lock, so
+    # find_by_id alone would replay the stale identity-map instance.
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev)
+
+    sess_b = SessionManager().start_session(colleague)
+    ok, message = LockerService.return_device(
+        db_session, sess_b, dev.id, allow_other_borrower=True
+    )
+    assert ok is False
+    assert message == "Device not found."
+
+
+def test_return_after_concurrent_owner_edit_credits_current_borrower(
+    db_session,
+) -> None:
+    """A dashboard owner edit committed while a tap waited on the lock is
+    visible: the RETURN log credits the fresh current borrower, not the
+    borrower recorded in the tap session's stale identity-map row."""
+    user_a = _create_user(db_session, "Vacationing Holder")
+    user_b = _create_user(db_session, "Relief Holder")
+    colleague = _create_user(db_session, "Colleague Returner")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_a = SessionManager().start_session(user_a)
+    assert LockerService.borrow_device(db_session, sess_a, dev.id).success is True
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    # A dashboard thread reassigns the device to user_b and commits while
+    # the tap is waiting on USER_STATE_LOCK.
+    other = get_session_factory()()
+    try:
+        DeviceRepository.borrow(other, other.get(Device, dev.id), user_b.id)
+        other.commit()
+    finally:
+        other.close()
+
+    sess_b = SessionManager().start_session(colleague)
+    ok, message = LockerService.return_device(
+        db_session, sess_b, dev.id, allow_other_borrower=True
+    )
+    assert ok is True
+    assert message == f"{dev.name} returned."
+
+    txns = TransactionRepository.get_device_history(db_session, dev.id)
+    returns = [t for t in txns if t.transaction_type == TransactionType.RETURN]
+    borrows = [t for t in txns if t.transaction_type == TransactionType.BORROW]
+    assert len(returns) == 1
+    assert returns[0].user_id == user_b.id
+    assert returns[0].performed_by_id == colleague.id
+    assert len(borrows) == 1
+    assert borrows[0].user_id == user_a.id
+
+
+def test_borrow_after_concurrent_device_delete_is_refused(db_session) -> None:
+    """Borrowing a device deleted while the tap waited on the lock is
+    refused with the generic not-found outcome, never a stale loan."""
+    user = _create_user(db_session, "Would-be Borrower")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess = SessionManager().start_session(user)
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev)
+
+    outcome = LockerService.borrow_device(db_session, sess, dev.id)
+    assert not outcome
+    assert outcome.reason == ""
+    assert outcome.device is None
+
+
+def test_unattended_return_after_concurrent_device_delete_returns_false(
+    db_session,
+) -> None:
+    """An idle unattended return of a concurrently deleted device fails
+    cleanly instead of flushing against a deleted row."""
+    user = _create_user(db_session, "Idle Holder")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess = SessionManager().start_session(user)
+    assert LockerService.borrow_device(db_session, sess, dev.id).success is True
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev)
+
+    assert LockerService.return_unattended(db_session, dev.id) is False
+
+
+def test_transfer_after_concurrent_device_delete_is_refused(db_session) -> None:
+    """The direct transfer API endpoint also treats a concurrently deleted
+    device as not found instead of transferring a stale identity-map row."""
+    holder = _create_user(db_session, "Transfer Holder")
+    receiver = _create_user(db_session, "Transfer Receiver")
+    dev = _create_device(db_session, 1)
+    db_session.commit()
+
+    sess_holder = SessionManager().start_session(holder)
+    assert LockerService.borrow_device(db_session, sess_holder, dev.id).success is True
+    assert DeviceRepository.find_by_id(db_session, dev.id) is dev
+
+    _delete_device_concurrently(dev)
+
+    sess_receiver = SessionManager().start_session(receiver)
+    outcome = LockerService.transfer_device(db_session, sess_receiver, dev.id)
+    assert not outcome
+    assert outcome.reason == ""
+    assert outcome.device is None
 

@@ -467,7 +467,11 @@ def _discard_cleared_pms(
 
 
 def write_location_values(
-    source_path: str | Path, wanted: dict[str, str], *, engine: Engine | None = None
+    source_path: str | Path,
+    wanted: dict[str, str],
+    *,
+    engine: Engine | None = None,
+    discard_pending_on_success: bool = False,
 ) -> WritebackResult:
     """Write PM → Location cells. Never raises.
 
@@ -482,6 +486,13 @@ def write_location_values(
         wanted: Mapping of PM number to Location text (any spelling).
         engine: Optional SQLAlchemy engine; when set, ``wanted`` is rebuilt
             from SQLite on each attempt.
+        discard_pending_on_success: When True, drop these PM keys from the
+            queued deleted-device clears while still holding
+            ``_excel_writer_lock`` once the write has set (or verified)
+            every cell. Only the single-PM ``write_location_value`` path
+            uses this: it closes the window in which a scheduled write-back
+            waiting on the lock could snapshot a stale queued clear and
+            overwrite the direct write on its next pass.
 
     Returns:
         WritebackResult. ``error`` is set when the workbook could not be
@@ -512,6 +523,20 @@ def write_location_values(
                         live = _wanted_by_pm(session)
                 res = _write_once(path, live)
                 _discard_cleared_pms(live, res)
+                if (
+                    discard_pending_on_success
+                    and res.error is None
+                    and not (res.skipped and res.written == 0 and res.unchanged == 0)
+                ):
+                    # The direct write just set (or verified) these cells, so
+                    # any queued deleted-device clear for them is stale.
+                    # Discard while the lock is still held: a scheduled
+                    # write-back waiting on _excel_writer_lock snapshots
+                    # _pending_cleared_pms only after this block, so it can
+                    # no longer replay the stale clear over the new owner.
+                    with _scheduled_lock:
+                        for key in live:
+                            _pending_cleared_pms.discard(key)
                 return res
 
         try:
@@ -611,6 +636,13 @@ def write_location_value(
 ) -> WritebackResult:
     """Write one PM's Location cell. Never raises.
 
+    On success (workbook readable and the PM row found), any queued
+    deleted-device clear for this PM is discarded while still inside
+    ``_excel_writer_lock``, so a scheduled write-back that was waiting on
+    the lock cannot snapshot the stale clear and overwrite the value just
+    written on its next pass. ``discard_pending_cleared_pm`` stays
+    available for callers that need the cleanup without a write.
+
     Args:
         source_path: Path to ``device-list.xlsx``.
         pm_number: Equipment number to match.
@@ -622,7 +654,11 @@ def write_location_value(
     pm = (pm_number or "").strip()
     if not pm:
         return WritebackResult(error="no_pm")
-    return write_location_values(source_path, {pm: (value or "").strip()})
+    return write_location_values(
+        source_path,
+        {pm: (value or "").strip()},
+        discard_pending_on_success=True,
+    )
 
 
 def clear_deleted_device_location(
