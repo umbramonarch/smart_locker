@@ -17,6 +17,7 @@ from smart_locker.api.routes import router
 from smart_locker.auth.session_manager import SessionManager
 from smart_locker.database.models import DeviceStatus
 from smart_locker.database.repositories import DeviceRepository, UserRepository
+from smart_locker.sync.location_writeback import flush_scheduled_writeback
 
 import smart_locker.api.app_context as ctx_module
 
@@ -35,6 +36,7 @@ def _db_setup():
     from smart_locker.database.models import Base
     import smart_locker.database.engine as eng_mod
 
+    flush_scheduled_writeback(timeout=30)
     eng_mod.reset_engine()
 
     engine = create_engine(
@@ -60,6 +62,7 @@ def _db_setup():
 
     yield scoped
 
+    flush_scheduled_writeback(timeout=30)
     scoped.remove()
     eng_mod.reset_engine()
 
@@ -70,8 +73,10 @@ def db_session(_db_setup):
     session = _db_setup()
     try:
         yield session
+        flush_scheduled_writeback(timeout=30)
         session.commit()
     finally:
+        flush_scheduled_writeback(timeout=30)
         _db_setup.remove()
 
 

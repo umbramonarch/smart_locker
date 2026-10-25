@@ -27,6 +27,7 @@ import smart_locker.api.app_context as ctx_module
 import smart_locker.database.engine as eng_mod
 from smart_locker.api.server import create_app
 from smart_locker.database.models import Base
+from smart_locker.sync.location_writeback import flush_scheduled_writeback
 
 
 class E2EHarness:
@@ -100,6 +101,7 @@ def e2e(monkeypatch):
     (e.g. ``SMART_LOCKER_SESSION_TIMEOUT``) before the lifespan
     constructs AppContext. The fixture owns teardown.
     """
+    flush_scheduled_writeback(timeout=30)
     eng_mod.reset_engine()
 
     engine = create_engine(
@@ -134,6 +136,7 @@ def e2e(monkeypatch):
     yield boot
 
     stack.close()
+    flush_scheduled_writeback(timeout=30)
     eng_mod.reset_engine()
     ctx_module.context = None
 

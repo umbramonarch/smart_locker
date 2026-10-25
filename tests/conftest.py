@@ -13,6 +13,7 @@ import base64
 import pytest
 
 from smart_locker.database.engine import get_session_factory, init_db, reset_engine
+from smart_locker.sync.location_writeback import flush_scheduled_writeback
 
 
 @pytest.fixture(autouse=True)
@@ -73,6 +74,7 @@ def _reset_time_sync():
 @pytest.fixture()
 def db_session():
     """Provide an in-memory SQLite session for testing."""
+    flush_scheduled_writeback(timeout=30)
     reset_engine()
     url = "sqlite:///:memory:"
     init_db(url)
@@ -80,8 +82,10 @@ def db_session():
     session = factory()
     try:
         yield session
+        flush_scheduled_writeback(timeout=30)
         session.rollback()
     finally:
+        flush_scheduled_writeback(timeout=30)
         session.close()
         reset_engine()
 

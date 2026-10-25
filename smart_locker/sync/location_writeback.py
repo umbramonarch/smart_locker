@@ -57,6 +57,14 @@ _scheduled_lock = threading.Lock()
 _scheduled_threads: list[threading.Thread] = []
 
 
+def _start_writeback_worker(worker: threading.Thread) -> None:
+    """Track and start a worker atomically so a drain never joins it too early."""
+    with _scheduled_lock:
+        _scheduled_threads[:] = [t for t in _scheduled_threads if t.is_alive()]
+        _scheduled_threads.append(worker)
+        worker.start()
+
+
 def _pending_cleared_persist_path() -> Path:
     """JSON path for pending deleted-device Location updates (local disk)."""
     from smart_locker.sync import sync_status
@@ -622,7 +630,7 @@ def _call_with_timeout(fn: Callable[..., Any], timeout: float, *args: Any) -> An
             err.append(exc)
 
     worker = threading.Thread(target=_run, daemon=True)
-    worker.start()
+    _start_writeback_worker(worker)
     worker.join(timeout)
     if worker.is_alive():
         raise TimeoutError("excel I/O timeout")
@@ -803,10 +811,7 @@ def schedule_write_location() -> None:
         worker = threading.Thread(
             target=_run, daemon=True, name="location-writeback"
         )
-        with _scheduled_lock:
-            _scheduled_threads[:] = [t for t in _scheduled_threads if t.is_alive()]
-            _scheduled_threads.append(worker)
-        worker.start()
+        _start_writeback_worker(worker)
     except Exception:
         logger.exception(
             "Could not schedule Location write-back — locker database is unchanged."
@@ -814,13 +819,23 @@ def schedule_write_location() -> None:
 
 
 def flush_scheduled_writeback(timeout: float = 15.0) -> None:
-    """Wait for scheduled write-back threads (tests).
+    """Drain scheduled and nested I/O workers before test database teardown.
 
     Args:
-        timeout: Seconds to wait for each thread.
+        timeout: Total seconds to wait for all workers.
+
+    Raises:
+        TimeoutError: Workers remain alive; they stay tracked for the next drain.
     """
-    with _scheduled_lock:
-        threads = list(_scheduled_threads)
-        _scheduled_threads.clear()
-    for worker in threads:
-        worker.join(timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        with _scheduled_lock:
+            _scheduled_threads[:] = [t for t in _scheduled_threads if t.is_alive()]
+            threads = list(_scheduled_threads)
+        if not threads:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Location write-back workers did not finish before teardown")
+        for worker in threads:
+            worker.join(max(0.0, deadline - time.monotonic()))
