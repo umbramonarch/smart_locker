@@ -954,7 +954,7 @@ class TestUpdateShFunctions:
             assert "stop" not in systemctl_log.read_text(encoding="utf-8")
         assert list((app_dir / "backups").glob("*")) == []
 
-        # Also verify safe_copy_to_local_zip unlinks any planted symlink at $LOCAL_ZIP
+        # Also verify safe_copy_to_local_zip atomically replaces any planted symlink at $LOCAL_ZIP
         victim = tmp_path / "victim.txt"
         victim.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
         res_safe = subprocess.run(
@@ -964,7 +964,8 @@ class TestUpdateShFunctions:
                 (
                     f'source "{script_path}" && '
                     f'ln -sf "{_shell_path(victim, bash)}" "$LOCAL_ZIP" && '
-                    f'safe_copy_to_local_zip "{_shell_path(zip_v120, bash)}"'
+                    f'safe_copy_to_local_zip "{_shell_path(zip_v120, bash)}" && '
+                    f'[ ! -L "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ]'
                 ),
             ],
             env={
@@ -979,3 +980,4 @@ class TestUpdateShFunctions:
         assert res_safe.returncode == 0, res_safe.stderr
         assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
         assert (app_dir / UPDATE_ZIP_NAME).is_file()
+        assert list((app_dir / "backups").glob(".local-zip.*")) == []

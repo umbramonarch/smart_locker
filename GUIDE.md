@@ -1170,11 +1170,14 @@ introduced `SMART_LOCKER_*` keys from `.env.example` into `.env` (never overwrit
 existing settings), runs `python -m scripts.migrate_db`, restarts `smart-locker.service`,
 verifies `/api/health`, and auto-rolls back on failure.
 
-> **Security / Trust Boundary Note (`/mnt/locker`):** `smart_locker_update.zip` is an
+> **Security / Trust Boundary Note (`/mnt/locker` & Excel folder):** `smart_locker_update.zip` is an
 > unsigned archive and `update.sh` runs as `root` when an admin triggers **Software Update**
-> on the kiosk. Because `/mnt/locker` is searched when no USB update is plugged in, anyone
-> with write permissions on the SMB/CIFS locker share can place a `smart_locker_update.zip`
-> there. Restrict write access on `/mnt/locker` to trusted accounts/PCs (see ADR 0007).
+> on the kiosk. Because both `SHARE_DIR` (`/mnt/locker`) and the directory holding
+> `SMART_LOCKER_SOURCE_EXCEL_PATH` are searched when no USB update is plugged in, write access
+> to **both** directories is inside the appliance trust boundary: anyone who can write to either
+> folder can stage a `smart_locker_update.zip` (or `locker-updates/`) that the next USB-less
+> **Software Update** applies as root. Restrict write permissions on `/mnt/locker` and the
+> `SMART_LOCKER_SOURCE_EXCEL_PATH` folder to trusted accounts/PCs (see ADR 0007).
 
 **First apply of this `update.sh`:** copy only `deploy/install/update.sh` onto the Pi
 (keep LF — do not open it in Notepad), then SSH:

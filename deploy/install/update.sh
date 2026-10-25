@@ -349,18 +349,22 @@ find_usb_tree() {
   return 1
 }
 
-# Copy a zip file to $LOCAL_ZIP after unlinking any existing file or planted symlink.
+# Copy a zip file atomically to $LOCAL_ZIP via a root-only temporary file in
+# $BACKUP_DIR so rename(2) replaces any planted symlink at $LOCAL_ZIP without
+# following it.
 safe_copy_to_local_zip() {
-  local src="$1"
-  mkdir -p "$(dirname "$LOCAL_ZIP")"
-  rm -f "$LOCAL_ZIP"
-  if [ -L "$LOCAL_ZIP" ] || [ -e "$LOCAL_ZIP" ]; then
-    log "Refusing to write to $LOCAL_ZIP (could not unlink existing path)."
+  local src="$1" tmp
+  mkdir -p "$(dirname "$LOCAL_ZIP")" "$BACKUP_DIR"
+  chmod 755 "$BACKUP_DIR" 2>/dev/null || true
+  chown -h root:root "$BACKUP_DIR" 2>/dev/null || true
+  tmp="$(mktemp "$BACKUP_DIR/.local-zip.XXXXXX")"
+  if ! cp -f "$src" "$tmp"; then
+    rm -f "$tmp"
     return 1
   fi
-  cp -f "$src" "$LOCAL_ZIP"
-  chown root:root "$LOCAL_ZIP" 2>/dev/null || true
-  chmod 644 "$LOCAL_ZIP" 2>/dev/null || true
+  chown -h root:root "$tmp" 2>/dev/null || true
+  chmod 644 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$LOCAL_ZIP"
 }
 
 # Probe unmounted /dev/sd[a-z][0-9] partitions read-only for smart_locker_update.zip.
@@ -498,13 +502,15 @@ zip_version() {
 import pathlib, sys, zipfile
 zp = pathlib.Path(sys.argv[1])
 with zipfile.ZipFile(zp, "r") as zf:
-    for name in zf.namelist():
-        norm = name.replace("\\", "/").strip("/")
+    for info in zf.infolist():
+        norm = info.filename.replace("\\", "/").strip("/")
         if norm == "VERSION" or (norm.endswith("/VERSION") and norm.count("/") == 1):
-            txt = zf.read(name).decode("utf-8", errors="replace").strip()
-            if txt:
-                print("".join(txt.split()))
-                raise SystemExit(0)
+            if info.file_size <= 1024:
+                with zf.open(info, "r") as fp:
+                    txt = fp.read(1024).decode("utf-8", errors="replace").strip()
+                if txt:
+                    print("".join(txt.split()))
+                    raise SystemExit(0)
 PYEOF
   )"
   if [ -n "$ver" ]; then
@@ -857,6 +863,14 @@ rm -rf "$STAGING_DIR"
 mkdir -p "$STAGING_DIR"
 
 if [ "$SOURCE_KIND" = "ZIP" ]; then
+  NEW_VERSION="$(zip_version "$SOURCE_PATH")"
+  _vgate_rc=0
+  check_version_gate "$NEW_VERSION" "$CUR_VERSION" || _vgate_rc=$?
+  if [ "$_vgate_rc" -eq 10 ]; then
+    exit 0
+  elif [ "$_vgate_rc" -ne 0 ]; then
+    exit 1
+  fi
   write_status "updating" "Unpacking $UPDATE_ZIP_NAME from $SOURCE_PATH into staging directory."
   extract_zip_to_staging "$SOURCE_PATH" "$STAGING_DIR"
   NEW_VERSION="$(tree_version "$STAGING_DIR")"
