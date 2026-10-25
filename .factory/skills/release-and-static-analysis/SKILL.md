@@ -59,3 +59,4 @@ Whenever a bug or review finding recurs:
    git tag -a vX.Y.Z -m "Release vX.Y.Z"
    git push origin vX.Y.Z
    ```
+4. Rebase any open feature branches onto `main` after pushing a new `vX.Y.Z` tag so their `smart_locker.__version__` does not lag behind the highest local Git tag when running `python -m scripts.lint_repo` after `git fetch --tags`.

@@ -531,7 +531,8 @@ def check_version_and_release_metadata(repo_root: Path = REPO_ROOT) -> list[str]
                     f"Highest git tag {highest_tag!r} does not match "
                     f"smart_locker.__version__='v{version}' "
                     "(must equal highest tag or be one release ahead with a matching "
-                    f"CHANGELOG.md '## [{version}]' heading)"
+                    f"CHANGELOG.md '## [{version}]' heading; rebase onto main if a "
+                    "newer release tag was fetched)"
                 )
 
     return errors
@@ -619,8 +620,14 @@ def check_frontend_data_action_parity(repo_root: Path = REPO_ROOT) -> list[str]:
         js_text = js_path.read_text(encoding="utf-8")
         combined = js_text + "\n" + html_path.read_text(encoding="utf-8")
         for attr in sorted(set(closest_re.findall(js_text))):
+            camel = re.sub(
+                r"-([a-zA-Z0-9])", lambda m: m.group(1).upper(), attr[5:]
+            )
             render_re = re.compile(
-                rf"(?:(?<!\[)\b{re.escape(attr)}\s*=|setAttribute\(\s*['\"]{re.escape(attr)}['\"])"
+                rf"(?:(?<!\[)\b{re.escape(attr)}\s*=|"
+                rf"setAttribute\(\s*['\"]{re.escape(attr)}['\"]|"
+                rf"\.dataset\.{re.escape(camel)}\s*=(?!=)|"
+                rf"\.dataset\[\s*['\"]{re.escape(camel)}['\"]\s*\]\s*=(?!=))"
             )
             if not render_re.search(combined):
                 errors.append(

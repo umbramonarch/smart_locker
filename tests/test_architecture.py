@@ -458,13 +458,16 @@ class TestRepositoryStaticAnalyzer:
         assert lint_repo.check_frontend_data_action_parity(REPO_ROOT) == []
 
     def test_frontend_data_action_check_catches_dead_selector(self, tmp_path):
-        """check_frontend_data_action_parity flags unrendered data-* delegation hooks."""
+        """check_frontend_data_action_parity flags unrendered data-* delegation hooks and accepts dataset assignments."""
         fe = tmp_path / "smart_locker" / "frontend"
         fe.mkdir(parents=True)
         (fe / "index.html").write_text("<div data-live='1'></div>", encoding="utf-8")
         (fe / "app.js").write_text(
-            "// Mentioning data-dead-btn in a comment or duplicate selector is not rendering\n"
-            "el.closest('[data-live]'); el.closest('[data-dead-btn]'); el.closest('[data-dead-btn]');\n",
+            "// Mentioning data-dead-btn in a comment, duplicate selector, or dataset read/comparison is not rendering\n"
+            "el.closest('[data-live]'); el.closest('[data-via-dataset]');\n"
+            "el.dataset.viaDataset = '1';\n"
+            "el.closest('[data-dead-btn]'); el.closest('[data-dead-btn]');\n"
+            "if (el.dataset.deadBtn === '1') { console.log(el.dataset.deadBtn); }\n",
             encoding="utf-8",
         )
         (fe / "dashboard.html").write_text("", encoding="utf-8")

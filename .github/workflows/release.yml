@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing vX.Y.Z tag to package and publish"
+        description: "Existing vX.Y.Z tag to package and publish (v0.3.0+; earlier tags predate lint_repo.py and package_update.py)"
         required: true
         type: string
 
