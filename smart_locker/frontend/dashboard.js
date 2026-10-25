@@ -515,7 +515,7 @@ function renderDevices() {
 
   tbody.innerHTML = data.map(d => `
     <tr>
-      <td>${slotCell(d)}</td>
+      <td>${esc(d.locker_slot ?? '—')}</td>
       <td>${esc(d.pm_number)}</td>
       <td>${esc(d.name)}</td>
       <td>${esc(d.device_type ?? '')}</td>
@@ -563,16 +563,21 @@ function esc(str) {
 
 
 /**
- * Clickable owner / location cell for Inventory and Locker.
+ * Owner / location cell for Inventory and Locker.
+ * Locker-registered devices render plain read-only text on the main tabs
+ * (borrower and slot edits for locker devices are restricted to the 5-tap
+ * Admin overlay and Kiosk Admin); non-locker catalog rows on Inventory
+ * render a clickable button to update Excel Location.
  *
  * @param {string} pm - Equipment number.
  * @param {string} owner - Current owner text (may be empty).
  * @param {boolean} [inLocker=false] - True for locker-registered devices.
- * @returns {string} Button HTML.
+ * @returns {string} Cell HTML.
  */
 function ownerCell(pm, owner, inLocker = false) {
   const text = owner || '—';
-  return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}" data-in-locker="${inLocker ? '1' : '0'}">${esc(text)}</button>`;
+  if (inLocker) return esc(text);
+  return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}" data-in-locker="0">${esc(text)}</button>`;
 }
 
 

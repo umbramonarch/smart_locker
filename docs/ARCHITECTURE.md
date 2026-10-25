@@ -112,7 +112,7 @@ Every card/sticker tap on the ACR1252U (or `POST /api/dev/tap`) is classified by
 - `TransactionLog` stores `user_name_snapshot`, `device_pm_snapshot`, and `device_name_snapshot` alongside nullable `user_id` and `device_id` (`ON DELETE SET NULL`).
 - Deleting a user (`DELETE /api/dashboard/users/{id}`) or deleting a device (`DELETE /api/admin/devices/{id}/delete`, `DELETE /api/dashboard/devices/{id}/delete`) never orphans or erases historical borrow/return rows.
 
-### C. Offline Browser-to-Pi Clock Sync (`time_sync.py`, [ADR 0008](adr/0008-dashboard-auth-model.md))
+### C. Offline Browser-to-Pi Clock Sync (`time_sync.py`)
 - Because the Pi runs offline without an hardware RTC, opening `/dashboard` (and every 15 minutes) sends `POST /api/system/time-sync` with the browser's `epoch_ms`.
 - If drift exceeds `5 s` and does not rewind behind the trustworthy `TransactionLog` audit floor, the backend sets the Pi OS clock via `sudo -n /usr/bin/date -u -s @<epoch>` (or maintains an in-memory UTC offset on dev hosts) and broadcasts `device_updated` so calibration badges update immediately.
 

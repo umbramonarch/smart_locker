@@ -527,23 +527,20 @@ class TestDashboardOwnerEditApi:
         assert _location_cell(path, "PM-001") == "Locker"
 
     def test_dashboard_js_enables_locker_owner_edit_and_cardless_badges(self):
-        """Both tables render editable owner cells; cardless users are badged.
-
-        renderInventory and renderDevices must both route their owner cell
-        through ownerCell(...) so locker rows are clickable, the one-click
-        return-to-locker control is wired to POST, and the admin overlay
-        shows the Pending Card badge plus a card-bind action.
-        """
+        """Main tabs keep locker rows read-only; 5-tap Admin edits locker owners & badges cardless users."""
         src = _dashboard_js()
         render_inventory = _js_function(src, "renderInventory")
         render_devices = _js_function(src, "renderDevices")
+        owner_cell = _js_function(src, "ownerCell")
         overlay = _js_function(src, "renderAdminOverlay")
         open_dialog = _js_function(src, "openOwnerDialog")
         fetch_owners = _js_function(src, "fetchOwners")
 
-        # Inventory Location and Locker borrower cells are both editable.
+        # Inventory and Locker pass inLocker to ownerCell, which returns plain read-only text for locker rows.
         assert "ownerCell(d.pm_number, d.location, d.in_locker)" in render_inventory
         assert "ownerCell(d.pm_number, d.borrower_name ?? '', true)" in render_devices
+        assert "if (inLocker) return esc(text);" in owner_cell
+        assert 'data-in-locker="1"' in overlay
 
         # The one-click return-to-locker button exists for locker devices…
         assert "owner-return-locker" in open_dialog
