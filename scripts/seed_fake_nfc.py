@@ -101,12 +101,16 @@ def seed(names: list[str], roles: list[str], pms: list[str]) -> None:
             already carries a *different* tag (pass nothing — re-tap with the
             real bind flow or unbind first). No device row is ever created.
     """
-    for key, uid, name, role in zip(_CARD_KEYS, FAKE_CARD_UIDS, names, roles):
+    for key, uid, name, role in zip(
+        _CARD_KEYS, FAKE_CARD_UIDS, names, roles, strict=True
+    ):
         if _user_enrolled(uid):
             print(f"Key {key}: already enrolled ({enroll_card._mask_uid(uid)})")
             continue
         enroll_card._enroll(uid, name, role)
-    for key, uid, pm_number in zip(_TAG_KEYS, FAKE_TAG_UIDS, pms):
+    for key, uid, pm_number in zip(
+        _TAG_KEYS, FAKE_TAG_UIDS, pms, strict=True
+    ):
         if _tag_already_bound(uid, pm_number):
             print(
                 f"Key {key}: already bound to {pm_number} "

@@ -34,3 +34,13 @@ repos:
     hooks:
       - id: vulture
         args: [smart_locker, config, scripts, --min-confidence, "100", --ignore-names, "sig,frame,observable"]
+
+  - repo: local
+    hooks:
+      - id: lint-repo
+        name: Repository & frontend static analysis (scripts.lint_repo)
+        entry: python -m scripts.lint_repo
+        language: system
+        pass_filenames: false
+        always_run: true
+

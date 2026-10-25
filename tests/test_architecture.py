@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from scripts import lint_repo
 from smart_locker.api.routes import router
 from smart_locker.api.server import create_app
 
@@ -290,3 +291,40 @@ class TestOpenApiSchemaExport:
         exported = json.loads((REPO_ROOT / "docs" / "openapi.json").read_text(encoding="utf-8"))
 
         assert exported == create_app().openapi()
+
+
+class TestRepositoryStaticAnalyzer:
+    """Full repository static analysis (scripts/lint_repo.py) passes."""
+
+    def test_all_eight_subpackages_obey_layer_boundaries(self):
+        """All 8 smart_locker subpackages obey ALLOWED_LAYER_IMPORTS."""
+        assert lint_repo.check_layer_boundaries(REPO_ROOT) == []
+
+    def test_file_headers_and_filename_parity(self):
+        """Every Python and frontend file has a valid header block."""
+        assert lint_repo.check_file_headers(REPO_ROOT) == []
+
+    def test_frontend_dom_ids_and_no_duplicates(self):
+        """No duplicate HTML IDs and every static JS getElementById resolves."""
+        assert lint_repo.check_frontend_dom_ids(REPO_ROOT) == []
+
+    def test_frontend_css_variables_defined(self):
+        """Every CSS custom property var(--foo) without fallback is defined."""
+        assert lint_repo.check_frontend_css_variables(REPO_ROOT) == []
+
+    def test_frontend_api_paths_and_sse_events_match_backend(self):
+        """Frontend /api/... calls match docs/openapi.json and SSE events match."""
+        assert lint_repo.check_frontend_api_and_sse_contracts(REPO_ROOT) == []
+
+    def test_kiosk_inputs_suppress_native_osk(self):
+        """Every text/search <input> in index.html sets inputmode='none'."""
+        assert lint_repo.check_kiosk_inputs_suppress_native_osk(REPO_ROOT) == []
+
+    def test_deploy_lf_endings_and_env_template_parity(self):
+        """Deploy files use LF and .env templates document all settings.py vars."""
+        assert lint_repo.check_deploy_and_env_templates(REPO_ROOT) == []
+
+    def test_cli_main_returns_zero(self):
+        """python -m scripts.lint_repo exits 0 on the clean repository."""
+        assert lint_repo.main() == 0
+

@@ -39,7 +39,7 @@ def build_load_key(key_bytes: list[int], key_slot: int = 0) -> list[int]:
         key_bytes: 6-byte MIFARE key (e.g. [0xFF]*6 for factory default).
         key_slot: Key slot 0x00 or 0x01 in reader memory.
     """
-    return [0xFF, 0x82, 0x00, key_slot, 0x06] + key_bytes
+    return [0xFF, 0x82, 0x00, key_slot, 0x06, *key_bytes]
 
 
 def build_authenticate(block: int, key_type: int = 0x60, key_slot: int = 0) -> list[int]:

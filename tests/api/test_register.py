@@ -8,31 +8,22 @@ Description: Tests for self-registration (approved-name gate plus the Plan 06
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_register.py -v
 """
-import asyncio
-from unittest.mock import MagicMock
-
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
 from smart_locker.database.models import (
     DeviceStatus,
     TransactionLog,
     TransactionType,
-    UserRole,
 )
 from smart_locker.database.repositories import (
     DeviceRepository,
     RegistrantRepository,
     UserRepository,
 )
-from smart_locker.security.hashing import compute_uid_hmac
-
-import smart_locker.api.app_context as ctx_module
 from tests.api.helpers import catalog_workbook
+
 
 class TestRegistrantEndpoints:
     """Tests for the registrant list and registration validation API endpoints."""

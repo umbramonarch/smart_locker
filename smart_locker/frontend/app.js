@@ -44,7 +44,7 @@ function applyAssetLabels(label) {
   const listHint = document.getElementById('bind-list-hint');
   if (listHint) {
     listHint.textContent =
-      `Add a unit from the Excel list (${text} + slot), then tap its sticker. Existing rows can bind, unbind, or change slot.`;
+      `Add a unit from the Excel list (${text} + slot), then tap its sticker. Existing rows can bind, unbind, change slot, or change owner.`;
   }
   const addHint = document.getElementById('bind-add-hint');
   if (addHint) {
@@ -69,6 +69,9 @@ async function loadSiteConfig() {
     if (!res.ok) return;
     const cfg = await res.json();
     if (cfg && typeof cfg.asset_label === 'string') applyAssetLabels(cfg.asset_label);
+    if (cfg && typeof cfg.calibration_warn_days === 'number' && cfg.calibration_warn_days >= 0) {
+      window.SMART_LOCKER_CAL_WARN_DAYS = Math.floor(cfg.calibration_warn_days);
+    }
     if (cfg && typeof cfg.max_borrows === 'number' && cfg.max_borrows >= 1) {
       S.maxBorrows = Math.floor(cfg.max_borrows);
       setMenuBorrowCount(S.devices);
@@ -457,6 +460,15 @@ function navigate(toId) {
   }
 
   S.screen = toId;
+  if (toId === 'idle') {
+    clearTimeout(S.idleTimer);
+    clearInterval(S.cdTimer);
+    const inact = document.getElementById('overlay-inactivity');
+    if (inact && inact.classList.contains('visible')) {
+      inact.classList.remove('visible', 'hidden-left');
+      inact.style.display = 'none';
+    }
+  }
   reportKioskDisplay(toId);
 }
 
@@ -616,7 +628,7 @@ function armIdle() {
  * When the countdown reaches zero, the session ends automatically.
  */
 function showInactivity() {
-  if (S.updating) return;
+  if (S.updating || S.screen === 'idle') return;
   blurActiveInput();
   dismissSlotOverlay();
   S.prevScreen = S.screen;
@@ -3000,8 +3012,8 @@ function renderSlotGrid(containerId, occupied, selected, onPick) {
   if (!el) return;
   el._onPick = onPick;
 
-  const minSlots = S.defaultVisibleSlots || SLOT_GRID_MIN;
-  const maxCeiling = S.maxLockerSlot || SLOT_GRID_MAX;
+  const minSlots = getMinVisibleSlots();
+  const maxCeiling = getMaxLockerSlot();
   let maxUsed = 0;
   occupied.forEach((c, n) => { if (n > maxUsed) maxUsed = n; });
   const baseCount = Math.max(

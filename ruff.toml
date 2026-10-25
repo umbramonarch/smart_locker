@@ -2,8 +2,21 @@ target-version = "py311"
 line-length = 100
 
 [lint]
-select = ["E", "F", "W", "C901", "PLR0915", "S"]
-ignore = ["E501", "F401", "F841", "S101", "S104", "S105", "S110", "S603", "S607"]
+select = ["E", "F", "W", "C901", "PLR0915", "S", "B", "PIE", "RUF", "FURB", "LOG", "PGH"]
+ignore = [
+    "E501",
+    "B008",
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    "RUF012",
+    "S101",
+    "S104",
+    "S105",
+    "S110",
+    "S603",
+    "S607",
+]
 
 [lint.mccabe]
 max-complexity = 15

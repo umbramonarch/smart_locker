@@ -15,7 +15,6 @@ import json
 import subprocess
 from io import BytesIO
 
-import pytest
 from openpyxl import load_workbook
 from sqlalchemy import select
 

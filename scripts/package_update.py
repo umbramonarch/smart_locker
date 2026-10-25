@@ -146,8 +146,8 @@ def _is_excluded_rel_path(rel_posix: str, *, with_deps: bool) -> bool:
         return True
 
     if not with_deps:
-        if rel_posix.startswith("deploy/wheelhouse/") and (
-            lower_name.endswith(".whl") or lower_name.endswith(".tar.gz")
+        if rel_posix.startswith("deploy/wheelhouse/") and lower_name.endswith(
+            (".whl", ".tar.gz")
         ):
             return True
         if rel_posix.startswith("deploy/system-packages/") and lower_name.endswith(".deb"):

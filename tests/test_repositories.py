@@ -130,8 +130,11 @@ class TestDeviceRepositoryQueries:
             db_session.expire_all()
             statements: list[str] = []
 
-            def _on_execute(_conn, _cursor, statement, _params, _context, _many):
-                statements.append(statement)
+            def _on_execute(
+                _conn, _cursor, statement, _params, _context, _many,
+                _stmts: list[str] = statements,
+            ):
+                _stmts.append(statement)
 
             event.listen(db_session.bind, "before_cursor_execute", _on_execute)
             try:

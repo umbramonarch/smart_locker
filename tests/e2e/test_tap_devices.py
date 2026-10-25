@@ -407,7 +407,7 @@ def test_handover_prompt_emitted_for_overdue_device(e2e):
 
     h = e2e()
     user_a = add_user(h, CARD_A, display_name="User A")
-    user_b = add_user(h, CARD_B, display_name="User B")
+    add_user(h, CARD_B, display_name="User B")
     due = date.today() - timedelta(days=1)
     device_id = add_device(
         h, name="Overdue Meter", pm_number="PM-9009", locker_slot=29,

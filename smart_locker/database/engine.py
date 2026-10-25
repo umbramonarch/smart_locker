@@ -45,7 +45,7 @@ def get_engine(url: str | None = None) -> Engine:
         if db_url.startswith("sqlite"):
 
             @event.listens_for(_engine, "connect")
-            def _set_sqlite_pragma(dbapi_conn, _connection_record):
+            def _set_sqlite_pragma(dbapi_conn: Any, _connection_record: Any) -> None:
                 cursor = dbapi_conn.cursor()
                 cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA foreign_keys=ON")

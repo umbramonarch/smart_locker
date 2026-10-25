@@ -199,7 +199,7 @@ class TestBuildUpdateZip:
 
         with zipfile.ZipFile(second, "r") as zf:
             assert UPDATE_ZIP_NAME not in zf.namelist()
-            assert not any(n.endswith(".zip") or n.endswith(".zip.tmp") for n in zf.namelist())
+            assert not any(n.endswith((".zip", ".zip.tmp")) for n in zf.namelist())
 
     def test_build_update_zip_refuses_non_repo(self, tmp_path: Path) -> None:
         """Building from a folder without smart_locker/app.py raises FileNotFoundError."""
@@ -214,7 +214,7 @@ class TestBuildUpdateZip:
         usb_dir = tmp_path / "usb_drive"
         usb_dir.mkdir()
 
-        monkeypatch.setattr(package_update, "list_removable_drives", lambda: [])
+        monkeypatch.setattr(package_update, "list_removable_drives", list)
         rc = package_update.main(["--repo", str(repo), "--dest", str(usb_dir)])
         assert rc == 0
         assert (repo / UPDATE_ZIP_NAME).is_file()
@@ -222,7 +222,7 @@ class TestBuildUpdateZip:
 
         # copy_update alias with explicit .zip destination
         custom_zip = tmp_path / "share" / "custom_name.zip"
-        monkeypatch.setattr(copy_update, "list_removable_drives", lambda: [])
+        monkeypatch.setattr(copy_update, "list_removable_drives", list)
         rc2 = copy_update.main(["--repo", str(repo), "--dest", str(custom_zip)])
         assert rc2 == 0
         assert custom_zip.is_file()
@@ -304,7 +304,7 @@ class TestExtractUpdateZip:
             zf.writestr("requirements.txt", "fastapi\n")
             zf.writestr(unsafe_member, "pwned")
 
-        with pytest.raises(ValueError, match="Unsafe|escapes"):
+        with pytest.raises(ValueError, match=r"Unsafe|escapes"):
             extract_update_zip(zip_file, tmp_path / "staging")
 
     def test_extract_rejects_symlink_entries(self, tmp_path: Path) -> None:

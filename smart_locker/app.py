@@ -131,7 +131,7 @@ class SmartLockerApp:
         self._running = True
 
         # Handle Ctrl+C — set _running to False so _main_loop exits gracefully
-        def _signal_handler(sig, frame):
+        def _signal_handler(sig: int, frame: object) -> None:
             """Signal handler for SIGINT that triggers a graceful shutdown."""
             logger.info("Shutdown signal received.")
             self._running = False
@@ -162,7 +162,7 @@ class SmartLockerApp:
             event = self._reader.wait_for_event(timeout=1.0)
             if event is None:
                 # Tick the session manager so expired sessions are cleaned up
-                self._session_mgr.has_active_session
+                _ = self._session_mgr.has_active_session
                 continue
 
             if isinstance(event, ReaderEvent):
@@ -274,7 +274,7 @@ class SmartLockerApp:
         # Card removal does not end the session — the user interacts with
         # the touch display after tapping. Session ends via timeout or a
         # work-card tap (handled in _on_card_inserted).
-        pass
+        return
 
 
 def main() -> None:

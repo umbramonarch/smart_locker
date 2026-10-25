@@ -4,20 +4,7 @@ Description: Tests for POST /api/dev/tap — fake-reader 404, loopback when on.
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dev.py -v
 """
-import asyncio
-from unittest.mock import MagicMock
 
-import pytest
-from fastapi.testclient import TestClient
-
-from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
-from smart_locker.database.models import DeviceStatus, UserRole
-from smart_locker.database.repositories import DeviceRepository, RegistrantRepository, UserRepository
-from smart_locker.security.hashing import compute_uid_hmac
-
-import smart_locker.api.app_context as ctx_module
 
 class TestDevEndpoints:
     """Tests for the no-hardware simulation endpoints -- inert unless the fake

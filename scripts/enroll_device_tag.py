@@ -63,7 +63,7 @@ def _normalize_uid(raw: str) -> str:
             f"ERROR: --uid '{raw}' is not valid hex "
             "(expected an even number of hex digits, e.g. AABBCCDD)."
         )
-        raise SystemExit(2)
+        raise SystemExit(2) from None
     return cleaned
 
 
@@ -93,7 +93,7 @@ def _bind(uid: str, pm_number: str, force: bool) -> None:
             bind_uid_to_device(session, device, uid, key_manager.hmac_key)
         except ValueError as e:
             print(f"ERROR: {e}")
-            raise SystemExit(1)
+            raise SystemExit(1) from None
         print(
             f"Bound tag to {device.name} "
             f"(pm={device.pm_number}, UID={_mask_uid(uid)})"

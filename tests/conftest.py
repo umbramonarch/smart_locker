@@ -8,12 +8,11 @@ Notes: All tests use in-memory SQLite — no disk database or NFC hardware neede
        The _set_test_keys fixture runs automatically for every test.
 """
 
-import os
 import base64
 
 import pytest
 
-from smart_locker.database.engine import get_engine, get_session_factory, init_db, reset_engine
+from smart_locker.database.engine import get_session_factory, init_db, reset_engine
 
 
 @pytest.fixture(autouse=True)

@@ -33,7 +33,7 @@ def dashboard_public_url(public_url: str) -> str:
     """
     base = (public_url or "").strip().rstrip("/")
     lowered = base.lower()
-    if not (lowered.startswith("http://") or lowered.startswith("https://")):
+    if not lowered.startswith(("http://", "https://")):
         raise ValueError("PUBLIC_URL must be an http:// or https:// origin")
     if lowered.endswith("/dashboard"):
         return base

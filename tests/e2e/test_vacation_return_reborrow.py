@@ -193,7 +193,7 @@ def test_transaction_history_preserves_pm_number_after_device_deletion(e2e):
     """Deleting a device preserves pm_number on historical transactions via device_pm_snapshot."""
     h = e2e()
     user_a = add_user(h, CARD_VACATION_A, display_name="Vacationing User A")
-    user_b = add_user(h, CARD_USER_B, display_name="User B")
+    add_user(h, CARD_USER_B, display_name="User B")
     device_id = add_device(
         h,
         name="Thermal Camera",

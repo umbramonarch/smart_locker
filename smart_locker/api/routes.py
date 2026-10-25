@@ -72,10 +72,12 @@ router.include_router(dashboard_routes.router)
 
 __all__ = [
     "BASE_DIR",
+    "REGISTRATION_TIMEOUT_SECONDS",
+    "_SYSTEMCTL",
+    "_SYSTEMD_RUN",
     "DashboardSlotBody",
     "KioskDisplayBody",
     "OwnerEditBody",
-    "REGISTRATION_TIMEOUT_SECONDS",
     "RegisterDeviceRequest",
     "RegisterRequest",
     "SetOwnerRequest",
@@ -86,8 +88,6 @@ __all__ = [
     "UserRegisterBody",
     "UserRenameBody",
     "UserRoleBody",
-    "_SYSTEMCTL",
-    "_SYSTEMD_RUN",
     "_clear_expired_pending",
     "_device_payload",
     "_end_kiosk_session",

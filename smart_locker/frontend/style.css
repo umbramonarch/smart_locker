@@ -147,13 +147,18 @@ body::after {
   transition: clip-path 1.6s var(--ease-smooth), transform 0.35s var(--ease-smooth);
   z-index: 10;
   overflow: hidden;
+  pointer-events: none;
 }
 .screen.active {
   clip-path: circle(150% at var(--reveal-x, 50%) var(--reveal-y, 50%));
+  pointer-events: auto;
+  z-index: 11;
 }
 .screen.exit {
   clip-path: circle(0% at var(--reveal-x, 50%) var(--reveal-y, 50%));
   transition: clip-path 1.2s var(--ease-smooth), transform 0.35s var(--ease-smooth);
+  pointer-events: none;
+  z-index: 10;
 }
 
 /* ============================================================

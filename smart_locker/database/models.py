@@ -30,8 +30,6 @@ from smart_locker.domain.dates import utc_now
 class Base(DeclarativeBase):
     """SQLAlchemy declarative base for all ORM models in the Smart Locker system."""
 
-    pass
-
 
 class UserRole(enum.Enum):
     """User authorization level — determines access to admin-only features

@@ -9,25 +9,19 @@ Description: Tests for public Inventory/Locker/Display GETs,
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dashboard.py -v
 """
-import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import select
 
 import smart_locker.api.app_context as ctx_module
 from config.settings import in_locker_token
 from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
 from smart_locker.database.models import (
     DeviceStatus,
     TransactionLog,
     TransactionType,
-    UserRole,
 )
 from smart_locker.database.repositories import (
     DeviceRepository,

@@ -14,7 +14,6 @@ Notes: All tests share one in-memory StaticPool SQLite engine wired into
 """
 
 import asyncio
-import queue as queue_mod
 import time
 from contextlib import ExitStack
 

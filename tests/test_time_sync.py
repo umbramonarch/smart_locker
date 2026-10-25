@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from smart_locker.database.models import DeviceStatus
 from smart_locker.database.repositories import (
     DeviceRepository,
     TransactionRepository,

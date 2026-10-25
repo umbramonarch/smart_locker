@@ -77,7 +77,7 @@ def missing_wheel_names(
         return []
 
     def norm(name: str) -> str:
-        name = re.split(r"[<>=!~;\[]", name.strip(), 1)[0].strip()
+        name = re.split(r"[<>=!~;\[]", name.strip(), maxsplit=1)[0].strip()
         return re.sub(r"[-_.]+", "-", name).lower()
 
     def wheel_dist(filename: str) -> str:
@@ -91,7 +91,7 @@ def missing_wheel_names(
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        name = re.split(r"[<>=!~;\[]", line, 1)[0].strip()
+        name = re.split(r"[<>=!~;\[]", line, maxsplit=1)[0].strip()
         if not name or name.lower() == "pyscard":
             continue
         names.append(name)
@@ -155,7 +155,7 @@ def payload_ignore(_directory: str, names: list[str]) -> set[str]:
         if name in SKIP_DIR_NAMES or name in SKIP_FILE_NAMES:
             skipped.add(name)
             continue
-        if name.endswith(".db") or name.endswith(".db-wal") or name.endswith(".db-shm"):
+        if name.endswith((".db", ".db-wal", ".db-shm")):
             skipped.add(name)
     return skipped
 

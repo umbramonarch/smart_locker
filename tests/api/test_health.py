@@ -4,20 +4,7 @@ Description: Tests for public GET /api/config (asset label).
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_health.py -v
 """
-import asyncio
-from unittest.mock import MagicMock
 
-import pytest
-from fastapi.testclient import TestClient
-
-from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
-from smart_locker.database.models import DeviceStatus, UserRole
-from smart_locker.database.repositories import DeviceRepository, RegistrantRepository, UserRepository
-from smart_locker.security.hashing import compute_uid_hmac
-
-import smart_locker.api.app_context as ctx_module
 
 class TestPublicConfig:
     """Kiosk/dashboard read the site asset label from a public config endpoint."""
