@@ -954,17 +954,26 @@ class TestUpdateShFunctions:
             assert "stop" not in systemctl_log.read_text(encoding="utf-8")
         assert list((app_dir / "backups").glob("*")) == []
 
-        # Also verify safe_copy_to_local_zip atomically replaces any planted symlink at $LOCAL_ZIP
+        # Also verify safe_copy_to_local_zip atomically replaces any planted symlink at
+        # $LOCAL_ZIP and never touches a symlinked backups/ directory or its target mode.
         victim = tmp_path / "victim.txt"
         victim.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+        planted_backups_target = tmp_path / "planted_backups_target"
+        planted_backups_target.mkdir()
         res_safe = subprocess.run(
             [
                 bash,
                 "-c",
                 (
+                    f'chmod 700 "{_shell_path(planted_backups_target, bash)}" && '
+                    f'before_mode="$(stat -c %a "{_shell_path(planted_backups_target, bash)}")" && '
+                    f'rm -rf "{_shell_path(app_dir / "backups", bash)}" && '
+                    f'ln -s "{_shell_path(planted_backups_target, bash)}" "{_shell_path(app_dir / "backups", bash)}" && '
                     f'source "{script_path}" && '
                     f'ln -sf "{_shell_path(victim, bash)}" "$LOCAL_ZIP" && '
                     f'safe_copy_to_local_zip "{_shell_path(zip_v120, bash)}" && '
+                    f'after_mode="$(stat -c %a "{_shell_path(planted_backups_target, bash)}")" && '
+                    f'[ "$before_mode" = "$after_mode" ] && '
                     f'[ ! -L "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ]'
                 ),
             ],
@@ -980,4 +989,6 @@ class TestUpdateShFunctions:
         assert res_safe.returncode == 0, res_safe.stderr
         assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
         assert (app_dir / UPDATE_ZIP_NAME).is_file()
-        assert list((app_dir / "backups").glob(".local-zip.*")) == []
+        assert list(app_dir.glob(".local-zip.*")) == []
+        assert list(planted_backups_target.glob("*")) == []
+        assert list(planted_backups_target.glob(".*")) == []

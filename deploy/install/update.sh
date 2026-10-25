@@ -349,15 +349,14 @@ find_usb_tree() {
   return 1
 }
 
-# Copy a zip file atomically to $LOCAL_ZIP via a root-only temporary file in
-# $BACKUP_DIR so rename(2) replaces any planted symlink at $LOCAL_ZIP without
-# following it.
+# Copy a zip file atomically to $LOCAL_ZIP via a root-owned temporary file in
+# $APP_DIR ($APP_DIR is root-owned and sticky, so the service account cannot
+# unlink or swap a root-owned temp file there, and rename(2) replaces any
+# planted symlink at $LOCAL_ZIP without following it).
 safe_copy_to_local_zip() {
   local src="$1" tmp
-  mkdir -p "$(dirname "$LOCAL_ZIP")" "$BACKUP_DIR"
-  chmod 755 "$BACKUP_DIR" 2>/dev/null || true
-  chown -h root:root "$BACKUP_DIR" 2>/dev/null || true
-  tmp="$(mktemp "$BACKUP_DIR/.local-zip.XXXXXX")"
+  mkdir -p "$APP_DIR"
+  tmp="$(mktemp "$APP_DIR/.local-zip.XXXXXX")"
   if ! cp -f "$src" "$tmp"; then
     rm -f "$tmp"
     return 1
@@ -831,6 +830,10 @@ if [ "${SMART_LOCKER_UPDATE_LIB:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 
+if [ -L "$BACKUP_DIR" ]; then
+  echo "Refusing to run: $BACKUP_DIR is a symlink." >&2
+  exit 2
+fi
 mkdir -p "$BACKUP_DIR" "$APP_DIR/logs"
 trap 'on_err $LINENO' ERR
 
