@@ -36,10 +36,10 @@ That script:
 
 ## How the Pi uses it
 
-`deploy/install/install.sh` (and in-field `update.sh`) install with:
+`deploy/install/install.sh` (and `update.sh` when `requirements.txt` changes or new wheels are bundled via `package_update --with-deps`) install with:
 
 ```text
-pip install --ignore-installed --no-index --find-links deploy/wheelhouse -r <reqs without pyscard>
+pip install --no-index --find-links deploy/wheelhouse -r <reqs without pyscard>
 ```
 
 `--ignore-installed` matters: the venv uses `--system-site-packages` so pyscard is

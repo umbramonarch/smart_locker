@@ -56,7 +56,10 @@ refreshes the same overrides as the service account from the next update onward.
 `.env` (repo root) points `SMART_LOCKER_SOURCE_EXCEL_PATH` at `/mnt/locker/...`, so the
 device list is **imported from** the share. The SQLite database stays on the Pi's **local**
 disk — never on the CIFS share (WAL mode is unreliable there). Admin **Download Excel**
-generates a snapshot in memory when requested.
+generates a snapshot in memory when requested. `smart_locker_update.zip` may also be staged
+on `/mnt/locker` (or a USB drive) for **Software Update**; because the zip is unsigned and
+`update.sh` runs as root when an admin applies an update, `/mnt/locker` write permissions
+are part of the appliance trust boundary (see `../docs/adr/0007-offline-pi-wheelhouse.md`).
 
 ## First-build command sequence
 

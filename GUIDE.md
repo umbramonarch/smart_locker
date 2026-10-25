@@ -1163,11 +1163,18 @@ Hidden admin (idle clock 5×) → **Software Update**. `update.sh` searches for
 3. The mounted SMB/CIFS shared folder (`/mnt/locker/smart_locker_update.zip` or the directory containing `SMART_LOCKER_SOURCE_EXCEL_PATH`)
 4. Local `$APP_DIR/smart_locker_update.zip`
 
-It then unpacks the archive into a clean staging directory, backs up code + DB, syncs
-updated code into `$APP_DIR`, safely appends any newly introduced `SMART_LOCKER_*` keys
-from `.env.example` into `.env` (never overwriting existing settings), runs
-`python -m scripts.migrate_db`, restarts `smart-locker.service`, verifies `/api/health`,
-and auto-rolls back on failure.
+It then unpacks the archive into a clean staging directory, refuses the package if its
+`VERSION` is the same as (`up_to_date`) or older than (`failed`) the running version,
+backs up code + DB, syncs updated code into `$APP_DIR`, safely appends any newly
+introduced `SMART_LOCKER_*` keys from `.env.example` into `.env` (never overwriting
+existing settings), runs `python -m scripts.migrate_db`, restarts `smart-locker.service`,
+verifies `/api/health`, and auto-rolls back on failure.
+
+> **Security / Trust Boundary Note (`/mnt/locker`):** `smart_locker_update.zip` is an
+> unsigned archive and `update.sh` runs as `root` when an admin triggers **Software Update**
+> on the kiosk. Because `/mnt/locker` is searched when no USB update is plugged in, anyone
+> with write permissions on the SMB/CIFS locker share can place a `smart_locker_update.zip`
+> there. Restrict write access on `/mnt/locker` to trusted accounts/PCs (see ADR 0007).
 
 **First apply of this `update.sh`:** copy only `deploy/install/update.sh` onto the Pi
 (keep LF — do not open it in Notepad), then SSH:
@@ -1187,23 +1194,23 @@ Without that, **Stop system** and **Shut down** return an error (sudoers still h
 only the update rule). Later `update.sh` applies refresh sudoers themselves.
 
 The backend restarts for a few seconds. The kiosk stays on the updating overlay,
-then reloads. Progress is in `logs/update.log` and `logs/update-status.json`.
+then reloads. Progress (including the discovered `source` path) is in `logs/update.log`
+and `logs/update-status.json`.
 
-An older tree than the Pi `VERSION` file is refused. The same version is treated as
-already up to date.
+An older archive or tree than the Pi `VERSION` file is refused before the service is stopped.
+The same version is treated as already up to date (`up_to_date`).
 
 **Leave these on the Pi forever (never copy them from a Windows tree)**
 
 - `.env`
-- `smart_locker.db` (plus `-wal` / `-shm`)
+- `smart_locker.db` (plus `-wal` / `-shm`, `last_sync.json`, and `pending_cleared_pms.json`)
 - `venv/`
-- `deploy/wheelhouse/` (copy extra wheels via `copy_update` only when it warns)
+- `deploy/wheelhouse/` (preserved on the Pi; pass `--with-deps` to `package_update` when shipping new or updated wheels)
 - `deploy/system-packages/`
 - `logs/`
 - `backups/`
 - `.git/`
-- device photos under `smart_locker/frontend/images/` (rsync without `--delete`, so
-  `hero_bg.jpg` from a release can update)
+- device photos and static UI images under `smart_locker/frontend/images/` (excluded from `smart_locker_update.zip` and preserved across updates so local device photos are never overwritten)
 
 ---
 

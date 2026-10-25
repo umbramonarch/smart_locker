@@ -88,16 +88,19 @@ KEEP_BACKUPS="${SMART_LOCKER_KEEP_BACKUPS:-5}"
 
 # Runtime paths preserved across the code swap (never overwritten by a release).
 PRESERVE=(".env" "smart_locker.db" "smart_locker.db-wal" "smart_locker.db-shm"
-          "last_sync.json" "logs" "venv" "deploy/wheelhouse" "deploy/system-packages"
-          "backups" ".update-staging" ".git" "smart_locker/frontend/images" "VERSION"
+          "last_sync.json" "pending_cleared_pms.json" "logs" "venv"
+          "deploy/wheelhouse" "deploy/system-packages" "backups"
+          ".update-staging" ".git" "smart_locker/frontend/images" "VERSION"
           "locker-updates" "smart_locker_update.zip")
 
 # Skip these from an incoming tree even if they were copied onto the stick.
 INCOMING_SKIP=(".env" "venv" "logs" "backups" "smart_locker.db" "smart_locker.db-wal"
-               "smart_locker.db-shm" "deploy/wheelhouse" "deploy/system-packages"
+               "smart_locker.db-shm" "last_sync.json" "pending_cleared_pms.json"
+               "deploy/wheelhouse" "deploy/system-packages"
                ".update-staging" ".git" "smart_locker/frontend/images")
 PAYLOAD_SKIP=(".env" "venv" "logs" "backups" "smart_locker.db" "smart_locker.db-wal"
-              "smart_locker.db-shm" ".update-staging" ".git" "locker-updates"
+              "smart_locker.db-shm" "last_sync.json" "pending_cleared_pms.json"
+              ".update-staging" ".git" "locker-updates"
               "smart_locker/frontend/images")
 
 # --- Logging ----------------------------------------------------------------
@@ -117,16 +120,18 @@ _status_python() {
 }
 
 write_status() {  # write_status <state> <message>
-  local state="$1" msg="$2" ver="${NEW_VERSION:-${CUR_VERSION:-unknown}}" at
+  local state="$1" msg="$2" ver="${NEW_VERSION:-${CUR_VERSION:-unknown}}" src="${SOURCE_PATH:-}" at
   at="$(date '+%Y-%m-%dT%H:%M:%S%z')"
   mkdir -p "$(dirname "$STATUS_FILE")" 2>/dev/null || true
   local pybin
   pybin="$(_status_python)" || pybin=""
   if [ -n "$pybin" ]; then
-    "$pybin" - "$STATUS_FILE" "$state" "$msg" "$ver" "$at" <<'PY' || true
+    "$pybin" - "$STATUS_FILE" "$state" "$msg" "$ver" "$at" "$src" <<'PY' || true
 import json, sys
-path, state, msg, ver, at = sys.argv[1:6]
+path, state, msg, ver, at, src = sys.argv[1:7]
 payload = {"state": state, "message": msg, "version": ver, "at": at}
+if src:
+    payload["source"] = src
 with open(path, "w", encoding="utf-8") as fh:
     fh.write(json.dumps(payload) + "\n")
 PY
@@ -299,7 +304,7 @@ find_usb_zip() {
     for zf in "$cand/$UPDATE_ZIP_NAME" "$cand/locker-updates/$UPDATE_ZIP_NAME"; do
       [ -f "$zf" ] || continue
       m="$(_file_mtime "$zf")"
-      if [ -z "$best" ] || [ "$m" -ge "$best_m" ]; then
+      if [ -z "$best" ] || [ "$m" -gt "$best_m" ]; then
         best_m="$m"
         best="$zf"
       fi
@@ -331,7 +336,7 @@ find_usb_tree() {
     fi
     [ -n "$tree" ] || continue
     m="$(_tree_mtime "$tree")"
-    if [ "$m" -ge "$best_m" ]; then
+    if [ -z "$best" ] || [ "$m" -gt "$best_m" ]; then
       best_m="$m"
       best="$tree"
     fi
@@ -342,6 +347,20 @@ find_usb_tree() {
     return 0
   fi
   return 1
+}
+
+# Copy a zip file to $LOCAL_ZIP after unlinking any existing file or planted symlink.
+safe_copy_to_local_zip() {
+  local src="$1"
+  mkdir -p "$(dirname "$LOCAL_ZIP")"
+  rm -f "$LOCAL_ZIP"
+  if [ -L "$LOCAL_ZIP" ] || [ -e "$LOCAL_ZIP" ]; then
+    log "Refusing to write to $LOCAL_ZIP (could not unlink existing path)."
+    return 1
+  fi
+  cp -f "$src" "$LOCAL_ZIP"
+  chown root:root "$LOCAL_ZIP" 2>/dev/null || true
+  chmod 644 "$LOCAL_ZIP" 2>/dev/null || true
 }
 
 # Probe unmounted /dev/sd[a-z][0-9] partitions read-only for smart_locker_update.zip.
@@ -358,13 +377,11 @@ probe_unmounted_usb_zip() {
     fi
     usb_tmp="$(mktemp -d)"
     if mount -o ro,nosuid,nodev,noexec "$dev" "$usb_tmp" 2>/dev/null; then
-      if [ -f "$usb_tmp/$UPDATE_ZIP_NAME" ]; then
-        mkdir -p "$(dirname "$LOCAL_ZIP")"
-        cp -f "$usb_tmp/$UPDATE_ZIP_NAME" "$LOCAL_ZIP"
+      if [ -f "$usb_tmp/$UPDATE_ZIP_NAME" ] && [ ! -L "$usb_tmp/$UPDATE_ZIP_NAME" ]; then
+        safe_copy_to_local_zip "$usb_tmp/$UPDATE_ZIP_NAME"
         found_zip="$LOCAL_ZIP"
-      elif [ -f "$usb_tmp/locker-updates/$UPDATE_ZIP_NAME" ]; then
-        mkdir -p "$(dirname "$LOCAL_ZIP")"
-        cp -f "$usb_tmp/locker-updates/$UPDATE_ZIP_NAME" "$LOCAL_ZIP"
+      elif [ -f "$usb_tmp/locker-updates/$UPDATE_ZIP_NAME" ] && [ ! -L "$usb_tmp/locker-updates/$UPDATE_ZIP_NAME" ]; then
+        safe_copy_to_local_zip "$usb_tmp/locker-updates/$UPDATE_ZIP_NAME"
         found_zip="$LOCAL_ZIP"
       fi
       umount "$usb_tmp" 2>/dev/null || true
@@ -435,11 +452,11 @@ discover_update_source() {
     printf '%s\n' "$share_hit"
     return 0
   fi
-  if [ -f "$LOCAL_ZIP" ]; then
+  if [ -f "$LOCAL_ZIP" ] && [ ! -L "$LOCAL_ZIP" ]; then
     printf 'ZIP\t%s\n' "$LOCAL_ZIP"
     return 0
   fi
-  if [ -f "$LOCAL_UPDATES/$UPDATE_ZIP_NAME" ]; then
+  if [ -f "$LOCAL_UPDATES/$UPDATE_ZIP_NAME" ] && [ ! -L "$LOCAL_UPDATES/$UPDATE_ZIP_NAME" ]; then
     printf 'ZIP\t%s\n' "$LOCAL_UPDATES/$UPDATE_ZIP_NAME"
     return 0
   fi
@@ -473,6 +490,30 @@ tree_version() {
   printf 'mtime-%s\n' "$(_tree_mtime "$d")"
 }
 
+zip_version() {
+  local zf="${1:-}" pybin ver
+  [ -n "$zf" ] && [ -f "$zf" ] && [ ! -L "$zf" ] || return 1
+  pybin="$(_status_python)"
+  ver="$("$pybin" - "$zf" <<'PYEOF' 2>/dev/null || true
+import pathlib, sys, zipfile
+zp = pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(zp, "r") as zf:
+    for name in zf.namelist():
+        norm = name.replace("\\", "/").strip("/")
+        if norm == "VERSION" or (norm.endswith("/VERSION") and norm.count("/") == 1):
+            txt = zf.read(name).decode("utf-8", errors="replace").strip()
+            if txt:
+                print("".join(txt.split()))
+                raise SystemExit(0)
+PYEOF
+  )"
+  if [ -n "$ver" ]; then
+    printf '%s\n' "$ver"
+    return 0
+  fi
+  printf 'mtime-%s\n' "$(_file_mtime "$zf")"
+}
+
 # Return 0 if incoming should be refused as older than current.
 # Equal versions are not older (caller treats those as up_to_date).
 # Hex-only ids (git hashes) are not ordered; only equality is used there.
@@ -499,6 +540,24 @@ version_is_older() {
   [ "$first" = "$incoming" ]
 }
 
+# Enforce same-version (up_to_date -> return 10) and older-version (failed -> return 11) refusal.
+check_version_gate() {
+  local incoming="${1:-}" current="${2:-}"
+  if [ "$incoming" = "$current" ]; then
+    log "Already on this version ($current) — nothing to do."
+    write_status "up_to_date" "Already running this version ($current)."
+    rm -rf "$STAGING_DIR"
+    return 10
+  fi
+  if version_is_older "$incoming" "$current"; then
+    log "Incoming version $incoming is older than running $current — refusing."
+    write_status "failed" "Incoming version $incoming is older than $current; update refused."
+    rm -rf "$STAGING_DIR"
+    return 11
+  fi
+  return 0
+}
+
 # Safely extract smart_locker_update.zip into staging_dir (with inline fallback).
 extract_zip_to_staging() {
   local zip_file="$1" dest_dir="$2" pybin
@@ -516,13 +575,21 @@ try:
 except ImportError:
     pass
 
+MAX_ZIP_ENTRIES = 10_000
+MAX_ZIP_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 SKIP_DIRS = {".git", ".venv", "venv", "logs", "backups", "locker-updates", ".update-staging", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
-SKIP_FILES = {".env", "last_sync.json", "smart_locker_update.zip"}
+SKIP_FILES = {".env", "last_sync.json", "pending_cleared_pms.json", "smart_locker_update.zip"}
 SKIP_SUFFIXES = (".db", ".db-wal", ".db-shm", ".db-journal", ".sqlite", ".key", ".pyc", ".pyo")
 
 staging_dir.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(zip_path, "r") as zf:
-    for info in zf.infolist():
+    infos = zf.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise ValueError(f"Update archive has too many entries ({len(infos)} > {MAX_ZIP_ENTRIES})")
+    if sum(max(0, i.file_size) for i in infos) > MAX_ZIP_UNCOMPRESSED_BYTES:
+        raise ValueError("Update archive uncompressed size exceeds limit")
+    extracted_total = 0
+    for info in infos:
         raw = info.filename.replace("\\", "/")
         if not raw or raw.endswith("/"):
             continue
@@ -541,7 +608,11 @@ with zipfile.ZipFile(zip_path, "r") as zf:
             continue
         if rel.startswith("smart_locker/frontend/images/") or "/smart_locker/frontend/images/" in f"/{rel}":
             continue
-        data = zf.read(info)
+        with zf.open(info, "r") as fp:
+            data = fp.read(MAX_ZIP_UNCOMPRESSED_BYTES - extracted_total + 1)
+        extracted_total += len(data)
+        if extracted_total > MAX_ZIP_UNCOMPRESSED_BYTES:
+            raise ValueError("Update archive uncompressed data exceeds limit")
         if rel in {".env.example", "VERSION", ".python-version"} or rel.startswith("deploy/") or rel.endswith((".sh", ".service", ".desktop")):
             if not rel.endswith((".whl", ".tar.gz", ".deb", ".gz", ".zip")):
                 data = data.replace(b"\r\n", b"\n")
@@ -786,29 +857,31 @@ rm -rf "$STAGING_DIR"
 mkdir -p "$STAGING_DIR"
 
 if [ "$SOURCE_KIND" = "ZIP" ]; then
-  write_status "updating" "Unpacking $UPDATE_ZIP_NAME into staging directory."
+  write_status "updating" "Unpacking $UPDATE_ZIP_NAME from $SOURCE_PATH into staging directory."
+  extract_zip_to_staging "$SOURCE_PATH" "$STAGING_DIR"
+  NEW_VERSION="$(tree_version "$STAGING_DIR")"
+  _vgate_rc=0
+  check_version_gate "$NEW_VERSION" "$CUR_VERSION" || _vgate_rc=$?
+  if [ "$_vgate_rc" -eq 10 ]; then
+    exit 0
+  elif [ "$_vgate_rc" -ne 0 ]; then
+    exit 1
+  fi
   if [ "$(cd "$(dirname "$SOURCE_PATH")" && pwd)/$(basename "$SOURCE_PATH")" != "$LOCAL_ZIP" ]; then
-    cp -f "$SOURCE_PATH" "$LOCAL_ZIP"
+    safe_copy_to_local_zip "$SOURCE_PATH"
     SOURCE_PATH="$LOCAL_ZIP"
     log "Copied update zip to $LOCAL_ZIP (USB stick can be unplugged)."
   fi
-  extract_zip_to_staging "$SOURCE_PATH" "$STAGING_DIR"
-  NEW_VERSION="$(tree_version "$STAGING_DIR")"
 else
   NEW_VERSION="$(tree_version "$SOURCE_PATH")"
-  if [ "$NEW_VERSION" = "$CUR_VERSION" ]; then
-    log "Already on this tree ($CUR_VERSION) — nothing to do."
-    write_status "up_to_date" "Already running this version ($CUR_VERSION)."
-    rm -rf "$STAGING_DIR"
+  _vgate_rc=0
+  check_version_gate "$NEW_VERSION" "$CUR_VERSION" || _vgate_rc=$?
+  if [ "$_vgate_rc" -eq 10 ]; then
     exit 0
-  fi
-  if version_is_older "$NEW_VERSION" "$CUR_VERSION"; then
-    log "Incoming tree $NEW_VERSION is older than running $CUR_VERSION — refusing."
-    write_status "failed" "Incoming tree $NEW_VERSION is older than $CUR_VERSION; update refused."
-    rm -rf "$STAGING_DIR"
+  elif [ "$_vgate_rc" -ne 0 ]; then
     exit 1
   fi
-  write_status "updating" "Staging $NEW_VERSION onto local disk."
+  write_status "updating" "Staging $NEW_VERSION from $SOURCE_PATH onto local disk."
   _src_abs="$(cd "$SOURCE_PATH" && pwd)"
   mkdir -p "$LOCAL_UPDATES"
   _local_abs="$(cd "$LOCAL_UPDATES" && pwd)"
@@ -890,7 +963,7 @@ if [ -f "$APP_DIR/.env" ]; then
   chown root:"$APP_GROUP" "$APP_DIR/.env" 2>/dev/null || true
   chmod 640 "$APP_DIR/.env" 2>/dev/null || true
 fi
-for f in "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm" "$APP_DIR/smart_locker.db" "$APP_DIR/smart_locker.db-wal" "$APP_DIR/smart_locker.db-shm" "$APP_DIR/last_sync.json"; do
+for f in "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm" "$(dirname "$DB_PATH")/pending_cleared_pms.json" "$APP_DIR/smart_locker.db" "$APP_DIR/smart_locker.db-wal" "$APP_DIR/smart_locker.db-shm" "$APP_DIR/last_sync.json" "$APP_DIR/pending_cleared_pms.json"; do
   if [ -e "$f" ]; then
     chown "$APP_USER:$APP_GROUP" "$f" 2>/dev/null || true
   fi
@@ -957,7 +1030,7 @@ EKR
       log "WARNING: cannot write $APP_USER's autostart dir — start-kiosk.sh applies the keyring overrides at the next login."
     fi
   fi
-  rm -rf "$STAGING_DIR"
+  rm -rf "$STAGING_DIR" "$LOCAL_ZIP"
   # Prune old backups, keep the most recent KEEP_BACKUPS of each kind.
   ls -1t "$BACKUP_DIR"/code-*.tar.gz 2>/dev/null | tail -n +"$((KEEP_BACKUPS+1))" | xargs -r rm -f
   ls -1t "$BACKUP_DIR"/db-*.sqlite   2>/dev/null | tail -n +"$((KEEP_BACKUPS+1))" | xargs -r rm -f

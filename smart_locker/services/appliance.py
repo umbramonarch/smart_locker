@@ -45,6 +45,9 @@ _STOP_RESPONSE_DELAY_SECONDS = 0.5
 UPDATE_ZIP_NAME = "smart_locker_update.zip"
 LEGACY_UPDATE_DIR_NAME = "locker-updates"
 
+MAX_ZIP_ENTRIES = 10_000
+MAX_ZIP_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MiB
+
 FORBIDDEN_ENV_MERGE_KEYS: frozenset[str] = frozenset(
     {
         "SMART_LOCKER_FAKE_READER",
@@ -72,6 +75,7 @@ _SKIP_EXTRACT_FILES: frozenset[str] = frozenset(
     {
         ".env",
         "last_sync.json",
+        "pending_cleared_pms.json",
         UPDATE_ZIP_NAME,
     }
 )
@@ -514,7 +518,20 @@ def extract_update_zip(zip_path: Path, staging_dir: Path) -> Path:
         raise ValueError(f"Corrupt update zip archive: {zip_path}") from exc
 
     with zf_ctx as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(
+                f"Update archive has too many entries ({len(infos)} > {MAX_ZIP_ENTRIES})"
+            )
+        declared_total = sum(max(0, info.file_size) for info in infos)
+        if declared_total > MAX_ZIP_UNCOMPRESSED_BYTES:
+            raise ValueError(
+                f"Update archive uncompressed size ({declared_total} bytes) exceeds limit "
+                f"({MAX_ZIP_UNCOMPRESSED_BYTES} bytes)"
+            )
+
+        extracted_total = 0
+        for info in infos:
             raw_name = info.filename
             if not raw_name or raw_name.endswith("/") or raw_name.endswith("\\"):
                 _validate_zip_member_path(raw_name.rstrip("/\\") or "dir", staging_root)
@@ -529,7 +546,15 @@ def extract_update_zip(zip_path: Path, staging_dir: Path) -> Path:
             if _should_skip_extracted_rel(rel_posix):
                 continue
 
-            data = zf.read(info)
+            with zf.open(info, "r") as member_fp:
+                data = member_fp.read(MAX_ZIP_UNCOMPRESSED_BYTES - extracted_total + 1)
+            extracted_total += len(data)
+            if extracted_total > MAX_ZIP_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    f"Update archive uncompressed data exceeds limit "
+                    f"({MAX_ZIP_UNCOMPRESSED_BYTES} bytes)"
+                )
+
             if _should_normalize_extracted_lf(rel_posix):
                 data = data.replace(b"\r\n", b"\n")
 

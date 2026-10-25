@@ -57,7 +57,14 @@ SKIP_DIR_NAMES = frozenset(
         "node_modules",
     }
 )
-SKIP_FILE_NAMES = frozenset({".env", "last_sync.json", UPDATE_ZIP_NAME})
+SKIP_FILE_NAMES = frozenset(
+    {
+        ".env",
+        "last_sync.json",
+        "pending_cleared_pms.json",
+        UPDATE_ZIP_NAME,
+    }
+)
 SKIP_FILE_SUFFIXES = (
     ".db",
     ".db-wal",

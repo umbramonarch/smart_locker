@@ -9,7 +9,7 @@ Status: accepted
 
 ## Context
 
-The locker file share (`/mnt/locker` on the Pi) already holds Excel, photos, and signed updates. SQLite with WAL needs reliable POSIX locking. CIFS locking over that share is not.
+The locker file share (`/mnt/locker` on the Pi) holds the source Excel workbook, device photos, and optionally an unsigned `smart_locker_update.zip` package (see ADR 0007 for the share write-ACL trust boundary). SQLite with WAL needs reliable POSIX locking. CIFS locking over that share is not.
 
 ## Options
 

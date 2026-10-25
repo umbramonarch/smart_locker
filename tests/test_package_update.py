@@ -11,6 +11,7 @@ Notes: Run with: python -m pytest tests/test_package_update.py -v
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import smart_locker.services.appliance as appliance_module
 from scripts import copy_update, migrate_db, package_update
 from smart_locker.services.appliance import (
     UPDATE_ZIP_NAME,
@@ -27,7 +29,7 @@ from smart_locker.services.appliance import (
     extract_update_zip,
     merge_env_defaults,
 )
-from tests.test_kiosk_deploy import UPDATE_SCRIPT, _find_bash, _shell_path
+from tests.test_kiosk_deploy import UPDATE_SCRIPT, _find_bash, _shell_path, _write_stub
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -107,6 +109,7 @@ def _seed_synthetic_repo(root: Path, *, crlf_scripts: bool = False) -> Path:
     (root / "smart_locker.db-wal").write_bytes(b"WAL")
     (root / "smart_locker.db-shm").write_bytes(b"SHM")
     (root / "last_sync.json").write_text("{}", encoding="utf-8")
+    (root / "pending_cleared_pms.json").write_text("[]", encoding="utf-8")
     (root / "logs" / "smart_locker.log").write_text("log", encoding="utf-8")
     (root / "backups" / "db-1.sqlite").write_bytes(b"BAK")
     (root / "venv" / "bin" / "python").write_text("bin", encoding="utf-8")
@@ -150,6 +153,7 @@ class TestBuildUpdateZip:
             assert "smart_locker.db-wal" not in names
             assert "smart_locker.db-shm" not in names
             assert "last_sync.json" not in names
+            assert "pending_cleared_pms.json" not in names
             assert UPDATE_ZIP_NAME not in names
             assert not any(n.startswith("logs/") for n in names)
             assert not any(n.startswith("backups/") for n in names)
@@ -254,6 +258,7 @@ class TestExtractUpdateZip:
             # Stray runtime files that must be skipped even if someone zipped them by hand
             zf.writestr(".env", "SMART_LOCKER_ENC_KEY=BAD\n")
             zf.writestr("smart_locker.db", "BAD_DB")
+            zf.writestr("pending_cleared_pms.json", '["PM-1"]')
             zf.writestr("smart_locker/frontend/images/device1.jpg", "BAD_IMG")
 
         staging = tmp_path / "staging"
@@ -265,6 +270,7 @@ class TestExtractUpdateZip:
         assert b"\r\n" not in (staging / ".env.example").read_bytes()
         assert not (staging / ".env").exists()
         assert not (staging / "smart_locker.db").exists()
+        assert not (staging / "pending_cleared_pms.json").exists()
         assert not (staging / "smart_locker" / "frontend" / "images" / "device1.jpg").exists()
 
     def test_extract_unwraps_single_top_level_directory(self, tmp_path: Path) -> None:
@@ -313,6 +319,25 @@ class TestExtractUpdateZip:
 
         with pytest.raises(ValueError, match="Symlink"):
             extract_update_zip(zip_file, tmp_path / "staging")
+
+    def test_extract_rejects_zip_bomb_entry_count_and_size(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Archives exceeding MAX_ZIP_ENTRIES or MAX_ZIP_UNCOMPRESSED_BYTES are rejected."""
+        zip_file = tmp_path / "bomb.zip"
+        with zipfile.ZipFile(zip_file, "w") as zf:
+            zf.writestr("smart_locker/app.py", "# app\n")
+            zf.writestr("requirements.txt", "fastapi\n")
+            zf.writestr("big.txt", "x" * 2048)
+
+        monkeypatch.setattr(appliance_module, "MAX_ZIP_ENTRIES", 2)
+        with pytest.raises(ValueError, match="too many entries"):
+            extract_update_zip(zip_file, tmp_path / "staging_entries")
+
+        monkeypatch.setattr(appliance_module, "MAX_ZIP_ENTRIES", 100)
+        monkeypatch.setattr(appliance_module, "MAX_ZIP_UNCOMPRESSED_BYTES", 512)
+        with pytest.raises(ValueError, match="exceeds limit"):
+            extract_update_zip(zip_file, tmp_path / "staging_bytes")
 
 
 class TestDiscoverUpdatePackage:
@@ -737,3 +762,220 @@ class TestUpdateShFunctions:
         assert "SMART_LOCKER_ENC_KEY=keep_me" in merged_env
         assert "SMART_LOCKER_ADDED_BY_UPDATE=42" in merged_env
         assert "SMART_LOCKER_FAKE_READER" not in merged_env
+
+    def test_python_and_bash_discovery_parity(self, tmp_path: Path) -> None:
+        """appliance.discover_update_package and update.sh discover_update_source match at every tier."""
+        bash = _find_bash()
+        media_root = tmp_path / "media"
+        mnt_root = tmp_path / "mnt"
+        share_dir = tmp_path / "share"
+        excel_dir = tmp_path / "excel_folder"
+        app_dir = tmp_path / "app"
+
+        usb_stick = media_root / "pi" / "STICK"
+        usb_mnt = mnt_root / "usb0"
+        for d in (usb_stick, usb_mnt, share_dir, excel_dir, app_dir):
+            d.mkdir(parents=True)
+
+        candidates = [
+            usb_stick / UPDATE_ZIP_NAME,
+            usb_mnt / UPDATE_ZIP_NAME,
+            share_dir / UPDATE_ZIP_NAME,
+            excel_dir / UPDATE_ZIP_NAME,
+            app_dir / UPDATE_ZIP_NAME,
+        ]
+        for zf in candidates:
+            zf.write_bytes(b"PK")
+
+        legacy = app_dir / "locker-updates"
+        (legacy / "smart_locker").mkdir(parents=True)
+        (legacy / "deploy" / "install").mkdir(parents=True)
+        (legacy / "smart_locker" / "app.py").write_text("# app\n", encoding="utf-8")
+        (legacy / "requirements.txt").write_text("fastapi\n", encoding="utf-8")
+        (legacy / "deploy" / "install" / "update.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+        script_path = _shell_path(UPDATE_SCRIPT, bash)
+        env = dict(os.environ)
+        env.update(
+            {
+                "SMART_LOCKER_UPDATE_LIB": "1",
+                "SMART_LOCKER_DIR": _shell_path(app_dir, bash),
+                "SMART_LOCKER_USB_MEDIA_ROOT": _shell_path(media_root, bash),
+                "SMART_LOCKER_USB_MNT_ROOT": _shell_path(mnt_root, bash),
+                "SMART_LOCKER_USB_DEV_GLOB": _shell_path(tmp_path / "no_dev_*", bash),
+                "SMART_LOCKER_SHARE_DIR": _shell_path(share_dir, bash),
+                "SMART_LOCKER_SOURCE_EXCEL_PATH": _shell_path(
+                    excel_dir / "device-list.xlsx", bash
+                ),
+            }
+        )
+
+        for expected_kind, expected_path in [
+            ("ZIP", usb_stick / UPDATE_ZIP_NAME),
+            ("ZIP", usb_mnt / UPDATE_ZIP_NAME),
+            ("ZIP", share_dir / UPDATE_ZIP_NAME),
+            ("ZIP", excel_dir / UPDATE_ZIP_NAME),
+            ("ZIP", app_dir / UPDATE_ZIP_NAME),
+            ("TREE", legacy),
+        ]:
+            py_hit = discover_update_package(
+                media_roots=[media_root],
+                mnt_roots=[mnt_root],
+                share_dir=share_dir,
+                source_excel_path=excel_dir / "device-list.xlsx",
+                app_dir=app_dir,
+            )
+            assert py_hit == expected_path
+
+            res = subprocess.run(
+                [bash, "-c", f'source "{script_path}" && discover_update_source'],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            assert res.returncode == 0, res.stderr
+            assert res.stdout.strip() == f"{expected_kind}\t{_shell_path(expected_path, bash)}"
+
+            if expected_kind == "ZIP":
+                expected_path.unlink()
+
+    def test_update_sh_zip_version_and_refuses_same_or_older_version_before_stop(
+        self, tmp_path: Path
+    ) -> None:
+        """ZIP updates with equal or older VERSION exit up_to_date / failed before stopping service."""
+        bash = _find_bash()
+        repo = _seed_synthetic_repo(tmp_path / "repo")
+        (repo / "VERSION").write_text("v1.2.0\n", encoding="utf-8")
+        zip_v120 = package_update.build_update_zip(repo, tmp_path / "v120.zip")
+
+        app_dir = tmp_path / "app"
+        usb_stick = tmp_path / "media" / "pi" / "STICK"
+        stubs = tmp_path / "stubs"
+        for d in (app_dir / "logs", usb_stick, stubs):
+            d.mkdir(parents=True)
+
+        systemctl_log = tmp_path / "systemctl.log"
+        _write_stub(
+            stubs,
+            "systemctl",
+            f'printf "%s\\n" "$*" >> "{_shell_path(systemctl_log, bash)}"\nexit 0\n',
+        )
+        _write_stub(stubs, "sudo", 'exec "$@"\n')
+
+        script_path = _shell_path(UPDATE_SCRIPT, bash)
+        stub_dir = _shell_path(stubs, bash)
+        bash_env = tmp_path / "bash_env.sh"
+        bash_env.write_text(
+            f"PATH='{stub_dir}:/usr/bin:/bin'\nexport PATH\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        # Verify zip_version reads VERSION directly from the zip
+        env_lib = dict(os.environ)
+        env_lib.update(
+            {
+                "SMART_LOCKER_UPDATE_LIB": "1",
+                "SMART_LOCKER_DIR": _shell_path(REPO_ROOT, bash),
+                "SMART_LOCKER_PYTHON": _shell_path(Path(sys.executable), bash),
+            }
+        )
+        res_ver = subprocess.run(
+            [
+                bash,
+                "-c",
+                f'source "{script_path}" && zip_version "{_shell_path(zip_v120, bash)}"',
+            ],
+            env=env_lib,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert res_ver.returncode == 0, res_ver.stderr
+        assert res_ver.stdout.strip() == "v1.2.0"
+
+        # Place v1.2.0 zip on USB
+        (usb_stick / UPDATE_ZIP_NAME).write_bytes(zip_v120.read_bytes())
+
+        run_env = dict(os.environ)
+        run_env.update(
+            {
+                "PATH": f"{stub_dir}:/usr/bin:/bin",
+                "BASH_ENV": _shell_path(bash_env, bash),
+                "PYTHONPATH": str(REPO_ROOT),
+                "SMART_LOCKER_DIR": _shell_path(app_dir, bash),
+                "SMART_LOCKER_PYTHON": _shell_path(Path(sys.executable), bash),
+                "SMART_LOCKER_USB_MEDIA_ROOT": _shell_path(tmp_path / "media", bash),
+                "SMART_LOCKER_USB_MNT_ROOT": _shell_path(tmp_path / "mnt", bash),
+                "SMART_LOCKER_USB_DEV_GLOB": _shell_path(tmp_path / "no_dev_*", bash),
+                "SMART_LOCKER_SHARE_DIR": _shell_path(tmp_path / "share", bash),
+            }
+        )
+
+        # Case 1: Same version (v1.2.0 == v1.2.0) -> exit 0, state="up_to_date", no systemctl stop
+        (app_dir / "VERSION").write_text("v1.2.0\n", encoding="utf-8")
+        res_same = subprocess.run(
+            [bash, script_path],
+            env=run_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert res_same.returncode == 0, res_same.stderr
+        status_same = json.loads(
+            (app_dir / "logs" / "update-status.json").read_text(encoding="utf-8")
+        )
+        assert status_same["state"] == "up_to_date"
+        if systemctl_log.exists():
+            assert "stop" not in systemctl_log.read_text(encoding="utf-8")
+        assert list((app_dir / "backups").glob("*")) == []
+
+        # Case 2: Older version (v1.2.0 < v2.0.0) -> exit 1, state="failed", no systemctl stop
+        (app_dir / "VERSION").write_text("v2.0.0\n", encoding="utf-8")
+        res_older = subprocess.run(
+            [bash, script_path],
+            env=run_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert res_older.returncode == 1
+        status_older = json.loads(
+            (app_dir / "logs" / "update-status.json").read_text(encoding="utf-8")
+        )
+        assert status_older["state"] == "failed"
+        assert "older than" in status_older["message"]
+        if systemctl_log.exists():
+            assert "stop" not in systemctl_log.read_text(encoding="utf-8")
+        assert list((app_dir / "backups").glob("*")) == []
+
+        # Also verify safe_copy_to_local_zip unlinks any planted symlink at $LOCAL_ZIP
+        victim = tmp_path / "victim.txt"
+        victim.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+        res_safe = subprocess.run(
+            [
+                bash,
+                "-c",
+                (
+                    f'source "{script_path}" && '
+                    f'ln -sf "{_shell_path(victim, bash)}" "$LOCAL_ZIP" && '
+                    f'safe_copy_to_local_zip "{_shell_path(zip_v120, bash)}"'
+                ),
+            ],
+            env={
+                **env_lib,
+                "SMART_LOCKER_DIR": _shell_path(app_dir, bash),
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert res_safe.returncode == 0, res_safe.stderr
+        assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
+        assert (app_dir / UPDATE_ZIP_NAME).is_file()
