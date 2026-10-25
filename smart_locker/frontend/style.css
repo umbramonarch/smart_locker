@@ -147,13 +147,18 @@ body::after {
   transition: clip-path 1.6s var(--ease-smooth), transform 0.35s var(--ease-smooth);
   z-index: 10;
   overflow: hidden;
+  pointer-events: none;
 }
 .screen.active {
   clip-path: circle(150% at var(--reveal-x, 50%) var(--reveal-y, 50%));
+  pointer-events: auto;
+  z-index: 11;
 }
 .screen.exit {
   clip-path: circle(0% at var(--reveal-x, 50%) var(--reveal-y, 50%));
   transition: clip-path 1.2s var(--ease-smooth), transform 0.35s var(--ease-smooth);
+  pointer-events: none;
+  z-index: 10;
 }
 
 /* ============================================================
@@ -1817,14 +1822,20 @@ body::after {
   border-color: var(--accent);
 }
 
-/* "No results" hint text below the name list */
+/* "No results" / empty list card shown when the name list has 0 visible rows */
 .register-hint {
+  width: 100%;
+  max-width: 420px;
+  padding: 1.5rem 1.25rem;
+  background: rgba(31, 38, 48, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 16px;
   font-family: var(--font-body);
-  font-size: 0.82rem;
-  color: var(--text-muted);
+  font-size: 0.95rem;
+  color: var(--text);
   text-align: center;
-  margin-top: 0;
-  line-height: 1.5;
+  margin: 0.4rem 0;
+  line-height: 1.6;
   flex-shrink: 0;
 }
 
@@ -2219,14 +2230,28 @@ body::after {
   background: var(--surface-3);
   color: var(--text-muted);
 }
-.bind-row-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+/* Row action toolbar: right-aligned, uniform-height buttons that wrap
+   group-by-group instead of clipping when the panel is narrow. */
+.bind-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
 .bind-row-actions button {
   font-family: var(--font-display);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 0.45rem 0.7rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+  padding: 0 0.7rem;
+  line-height: 1;
+  white-space: nowrap;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);

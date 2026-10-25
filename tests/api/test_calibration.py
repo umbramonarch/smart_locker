@@ -268,7 +268,7 @@ class TestCalibrationPayload:
         self, lan_client, db_session
     ):
         """The LAN dashboard Locker feed carries the same state, no gate."""
-        device = _mk_device(
+        _mk_device(
             db_session, pm="PM-206", slot=26,
             cal=TODAY + timedelta(days=3), name="BenchPsu",
         )

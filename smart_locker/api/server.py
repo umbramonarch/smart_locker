@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 import smart_locker.api.app_context as ctx
+from smart_locker import __version__
 from smart_locker.api.app_context import AppContext
 from smart_locker.api.routes import router
 
@@ -60,7 +61,7 @@ def create_app() -> FastAPI:
     Returns:
         FastAPI: The configured application instance ready for uvicorn.
     """
-    app = FastAPI(title="Smart Locker", lifespan=lifespan)
+    app = FastAPI(title="Smart Locker", version=__version__, lifespan=lifespan)
 
     # API routes first (so /api/* takes priority over static files)
     app.include_router(router)

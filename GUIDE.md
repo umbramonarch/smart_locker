@@ -934,21 +934,22 @@ back into the sheet.
 
 **Web dashboard** — open `http://<pi-address>:8000/dashboard` from any browser on the
 network. Public GET **Inventory** (live `device-list.xlsx`, search/sort) and **Locker**
-stay unauthenticated. Click any owner/borrower cell on **Inventory** or **Locker** to
-change it — for locker PMs, SQLite is updated first (auto-creating a cardless "Pending Card"
-user when needed and logging borrow/return transactions) and mirrored to Excel `Location`
-(with a one-click **Return to Locker (Available)** button); for non-locker PMs, confirm
-writes Excel directly; share down errors the Inventory tab only. **Locker** shows SQLite
-slot/status/borrower (both slot and borrower cells are clickable) plus Tagged / No tag,
-and **Display** shows what the Riverdi is displaying (view only). Kiosk colours, desktop
-cursor and scroll. Tap the dashboard clock **5× within 8 s** to open all registered users
-(showing Card Enrolled / Pending Card / Inactive badges, borrowed count, per-row
-**Rename**, **Role**, **Bind card**, **Deactivate** / **Reactivate**, and permanent
-**Delete**), the last 500 transactions (a **PM Number** column honoring
-`SMART_LOCKER_ASSET_LABEL` plus a live search filter over PM number, device, user, and
-type), and NFC unbind / arm-bind / owner edit
-in the client. Tag binds still complete at the kiosk: tap the sticker on the
-locker reader. Opening `/dashboard` from any PC or phone also automatically synchronizes
+stay unauthenticated. On **Inventory**, click any owner cell for a **non-locker** PM to
+change it (confirm writes Excel `Location` directly; share down errors the Inventory tab
+only), while locker-registered PMs are read-only on both the **Inventory** and **Locker**
+tabs. **Locker** shows SQLite slot/status/borrower (read-only on the main tab) plus
+Tagged / No tag, and **Display** shows what the Riverdi is displaying (view only). Kiosk
+colours, desktop cursor and scroll. Tap the dashboard clock **5× within 8 s** to open all
+registered users (showing Card Enrolled / Pending Card / Inactive badges, borrowed count,
+per-row **Rename**, **Role**, **Deactivate** / **Reactivate**, and permanent **Delete**),
+the last 500 transactions (a **PM Number** column honoring `SMART_LOCKER_ASSET_LABEL` plus
+a live search filter over PM number, device, user, and type), and Locker Devices
+management (**Unbind**, **Slot**, **Owner** — which updates SQLite first, auto-creating a
+cardless "Pending Card" user when needed, logs borrow/return transactions, mirrors Excel
+`Location`, and offers a one-click **Return to Locker (Available)** button — and **Delete
+Device**). Card and NFC sticker binding happen at the touch-screen kiosk (**Register
+User** / self-service **Register your card** and **Register Device**). Opening
+`/dashboard` from any PC or phone also automatically synchronizes
 the offline, RTC-less Pi's clock (`POST /api/system/time-sync` on load, every 15 minutes,
 and on tab focus; drifts beyond ±5 s run `sudo -n /usr/bin/date -u -s @<epoch>` or update
 the in-memory clock offset) and re-fetches calibration badges when the date changes. If

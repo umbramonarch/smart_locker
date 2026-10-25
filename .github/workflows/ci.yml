@@ -52,5 +52,8 @@ jobs:
       - name: Run unused dependency detection (Deptry)
         run: deptry . --known-first-party smart_locker --known-first-party config --known-first-party scripts --ignore DEP002,DEP003,DEP004
 
+      - name: Run repository & frontend static analysis
+        run: python -m scripts.lint_repo
+
       - name: Run test suite with coverage threshold
         run: python -m pytest tests/ -v --durations=10 --cov=smart_locker --cov-report=term-missing --cov-fail-under=80

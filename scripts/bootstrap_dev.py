@@ -432,7 +432,9 @@ def _check_db_status(repo_root: Path, hmac_bytes: bytes | None) -> bool:
             else:
                 missing = [
                     pm
-                    for pm, d in zip(seed_fake_nfc.DEFAULT_PMS, devices_found)
+                    for pm, d in zip(
+                        seed_fake_nfc.DEFAULT_PMS, devices_found, strict=True
+                    )
                     if d is None
                 ]
                 print(f"[PENDING] Missing sample devices: {', '.join(missing)} (will be created).")

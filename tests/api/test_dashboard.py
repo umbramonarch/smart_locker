@@ -9,25 +9,19 @@ Description: Tests for public Inventory/Locker/Display GETs,
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_dashboard.py -v
 """
-import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import select
 
 import smart_locker.api.app_context as ctx_module
 from config.settings import in_locker_token
 from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
 from smart_locker.database.models import (
     DeviceStatus,
     TransactionLog,
     TransactionType,
-    UserRole,
 )
 from smart_locker.database.repositories import (
     DeviceRepository,
@@ -464,6 +458,7 @@ class TestDashboardOwnerEditApi:
         names = resp.json()["names"]
         assert "Test User" in names
         assert "Bob Field" in names
+        assert in_locker_token() not in names
         assert "in_locker_token" in resp.json()
 
     def test_users_and_transactions_are_public(self, client):
@@ -533,23 +528,20 @@ class TestDashboardOwnerEditApi:
         assert _location_cell(path, "PM-001") == "Locker"
 
     def test_dashboard_js_enables_locker_owner_edit_and_cardless_badges(self):
-        """Both tables render editable owner cells; cardless users are badged.
-
-        renderInventory and renderDevices must both route their owner cell
-        through ownerCell(...) so locker rows are clickable, the one-click
-        return-to-locker control is wired to POST, and the admin overlay
-        shows the Pending Card badge plus a card-bind action.
-        """
+        """Main tabs keep locker rows read-only; 5-tap Admin edits locker owners & badges cardless users."""
         src = _dashboard_js()
         render_inventory = _js_function(src, "renderInventory")
         render_devices = _js_function(src, "renderDevices")
+        owner_cell = _js_function(src, "ownerCell")
         overlay = _js_function(src, "renderAdminOverlay")
         open_dialog = _js_function(src, "openOwnerDialog")
         fetch_owners = _js_function(src, "fetchOwners")
 
-        # Inventory Location and Locker borrower cells are both editable.
+        # Inventory and Locker pass inLocker to ownerCell, which returns plain read-only text for locker rows.
         assert "ownerCell(d.pm_number, d.location, d.in_locker)" in render_inventory
         assert "ownerCell(d.pm_number, d.borrower_name ?? '', true)" in render_devices
+        assert "if (inLocker) return esc(text);" in owner_cell
+        assert 'data-in-locker="1"' in overlay
 
         # The one-click return-to-locker button exists for locker devices…
         assert "owner-return-locker" in open_dialog
@@ -560,10 +552,11 @@ class TestDashboardOwnerEditApi:
         assert "document.getElementById('owner-return-locker')" in src
         assert "returnLockerBtn.addEventListener('click'" in src
 
-        # The admin overlay badges cardless users and offers card binding.
+        # The admin overlay badges cardless users; card/tag binding happens only on the kiosk.
         assert "user-card-badge" in overlay
         assert "Pending Card" in overlay
-        assert "data-bind-user-name" in overlay
+        assert "data-bind-user-name" not in src
+        assert "data-bind-pm" not in src
 
 
 class TestDashboardSlotEditApi:

@@ -88,6 +88,7 @@ _SKIP_EXTRACT_SUFFIXES = (
     ".key",
     ".pyc",
     ".pyo",
+    ".zip.tmp",
 )
 _BINARY_DEPLOY_SUFFIXES = (".whl", ".tar.gz", ".deb", ".gz", ".zip")
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?(SMART_LOCKER_[A-Z0-9_]+)\s*=(.*)$")
@@ -533,7 +534,7 @@ def extract_update_zip(zip_path: Path, staging_dir: Path) -> Path:
         extracted_total = 0
         for info in infos:
             raw_name = info.filename
-            if not raw_name or raw_name.endswith("/") or raw_name.endswith("\\"):
+            if not raw_name or raw_name.endswith(("/", "\\")):
                 _validate_zip_member_path(raw_name.rstrip("/\\") or "dir", staging_root)
                 continue
 

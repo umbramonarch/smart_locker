@@ -6,6 +6,18 @@ Equipment borrowing/returning system using NFC work cards. Users tap their card 
 
 **usable / shipped** — tagged `v0.2.0` (2026-08-28). Work on `main` after that tag is **Unreleased** (see `CHANGELOG.md`). Merging to `main` is not a release; tag `vX.Y.Z` only when shipping.
 
+## Documentation Map
+
+| Guide | What It Covers |
+|---|---|
+| **[`GUIDE.md`](GUIDE.md)** | Step-by-step operator & Raspberry Pi appliance manual (installation, `.env`, USB `.zip` updates, troubleshooting). |
+| **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** | Technical architecture reference (8-layer import map, SQLite/Excel sync model, NFC/SSE flows, static analysis suite). |
+| **[`PROJECT-NOTES.md`](PROJECT-NOTES.md)** | Project guardrails (`Do` / `Don't`), hardware risk rules, and core domain contracts. |
+| **[`AGENTS.md`](AGENTS.md)** | Quick command and convention guide for developers and AI coding agents. |
+| **[`docs/adr/`](docs/adr/)** | Architecture Decision Records (`0001`–`0009`). |
+| **[`docs/plans/`](docs/plans/README.md)** | Implementation plans (completed plans `01`–`12` archived in `docs/plans/archive/`). |
+| **[`CHANGELOG.md`](CHANGELOG.md)** | User-visible release history. |
+
 ## Requirements
 
 - **Raspberry Pi 4** (2 GB+), 64-bit Raspberry Pi OS — production target. (Also runs on
@@ -118,10 +130,12 @@ smart_locker/
 │   ├── sync_source.py           # Manually trigger source Excel import
 │   ├── export_openapi.py        # Export FastAPI OpenAPI schema to docs/openapi.json
 │   ├── package_update.py        # Build smart_locker_update.zip and copy onto a USB stick or share
-│   └── copy_update.py           # Compatible alias for package_update.py (plus --legacy-tree)
+│   ├── copy_update.py           # Compatible alias for package_update.py (plus --legacy-tree)
+│   └── lint_repo.py             # Cross-stack static analyzer (8-layer imports, headers, DOM/CSS, OpenAPI/SSE, LF)
 ├── tests/                       # hardware-free pytest suite
-├── docs/adr/                    # architecture decision records
-├── docs/plans/                  # implementation plans
+├── docs/ARCHITECTURE.md         # technical architecture & data-flow reference
+├── docs/adr/                    # architecture decision records (0001-0009)
+├── docs/plans/                  # active plans + archive/ of completed plans 01-12
 ├── docs/openapi.json            # generated OpenAPI 3.1 specification
 ├── .github/                     # Issue/PR templates, Dependabot, CODEOWNERS + pytest/ruff/mypy CI
 ├── requirements.txt             # pinned runtime + test dependencies
@@ -151,11 +165,11 @@ smart_locker/
 | Device import | ✅ Done | English Excel headers and aliases, PM-based catalog update, no auto locker insert |
 | Photo import | ✅ Done | By PM number (`update_device`) or by model (photo watcher) |
 | Web dashboard | ✅ Done | `/dashboard` — all endpoints public; 5-tap clock opens the overlay |
-| Frontend UI | ✅ Done | 6-screen kiosk UI + overlays |
-| Unit tests | ✅ Done | 465 tests, hardware-free (unit, repository/service, API, fake-reader E2E, and AST architecture suite) |
-| NFC device tags | ✅ Done | Same ACR1252U; `devices.tag_hmac`; auto borrow/return after login |
-| Calibration alerts | 🔲 Future | Calibration dates stored; notification system not yet built |
-| Kiosk deployment | ✅ Done | Raspberry Pi appliance: systemd service, CIFS mount, Chromium kiosk, offline install (`deploy/`) |
+| Frontend UI | ✅ Done | 6-screen kiosk UI + overlays + custom on-screen keyboard |
+| Unit tests | ✅ Done | 793 tests, hardware-free (unit, repository/service, API, fake-reader E2E, and AST/frontend static analysis suite) |
+| NFC device tags | ✅ Done | Same ACR1252U; `devices.tag_hmac`; two-step Return → Borrow flow |
+| Calibration alerts | ✅ Done | Due-soon badges (`SMART_LOCKER_CALIBRATION_WARN_DAYS`) + prominent borrow warning banners on due/overdue units |
+| Kiosk deployment | ✅ Done | Raspberry Pi appliance: systemd service, CIFS mount, Chromium kiosk, single-zip offline update (`deploy/`) |
 
 ## Quick Start
 
@@ -267,11 +281,11 @@ Overlays: **device detail** (photo, PM, type, serial, confirm), **return slot** 
 A dashboard is served at **`/dashboard`**. All `/api/dashboard/*` endpoints are public — catalog GETs, owner POST, bind/unbind, user rename, and the users/transactions/owners reads. The overlay is a client UI reveal, not authorization.
 Three tabs:
 
-- **Inventory** — live `device-list.xlsx` (full catalog). Search and sort. Click owner to change it (confirm) for PMs that are **not** in the locker. Share down shows an error here only.
-- **Locker** — SQLite devices registered into a slot (status, borrower, slot, Tagged / No tag). Owner is set at the kiosk (borrow/return), not here.
+- **Inventory** — live `device-list.xlsx` (full catalog). Search and sort. Click owner to change it (confirm) for PMs that are **not** in the locker (locker PM rows are read-only here). Share down shows an error here only.
+- **Locker** — SQLite devices registered into a slot (status, borrower, slot, Tagged / No tag — read-only on the main tab; slot and borrower are editable in the 5-tap Admin overlay or Kiosk Admin).
 - **Display** — what the kiosk is showing right now, plus the signed-in user. View only.
 
-Tap the header clock **5× within 8 s** (same gesture as the kiosk) to reveal registered users — each row has a **Rename** action — the last 500 transactions, and NFC **Unbind** / **Bind** / **Replace tag**. Arm-bind waits for the sticker on the ACR1252U; the dashboard does not start a kiosk admin session.
+Tap the header clock **5× within 8 s** (same gesture as the kiosk) to reveal registered users (**Rename**, **Role**, **Deactivate** / **Reactivate**, and **Delete**), the last 500 transactions (**PM Number** column + live search filter), and Locker Devices (**Unbind**, **Slot**, **Owner** with **Return to Locker (Available)**, and **Delete Device**). Card and NFC sticker binding are performed at the touch-screen kiosk (**Register User** / self-service **Register your card** and **Register Device**); the dashboard does not start a kiosk admin session.
 
 Colleagues can double-click `dashboard.url` on the locker share if the Pi is configured with `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` (startup writes that file). The live page is still `GET /dashboard`.
 
@@ -325,12 +339,13 @@ Cheap NFC stickers on locker devices use the same ACR1252U as work cards (no USB
 ```bash
 ruff check .
 mypy --config-file mypy.ini smart_locker config scripts
+python -m scripts.lint_repo
 python -m pytest tests/ -v
 ```
 
 All tests run without NFC hardware (in-memory SQLite, no reader needed).
 
-`tests/test_architecture.py` is an AST-based architecture suite. It enforces layer import boundaries across `smart_locker/`, verifies there are zero raw SQLAlchemy `select(...)` queries in API route modules, and verifies the dynamic `GET /api/config` contract.
+`scripts/lint_repo.py` and `tests/test_architecture.py` enforce 8-layer import boundaries across `smart_locker/`, verify zero raw SQLAlchemy `select(...)` queries in API route modules, validate file headers, check frontend HTML/JS DOM ID and CSS custom property integrity, verify frontend `/api/...` routes against `docs/openapi.json`, and check Unix `LF` line endings across `deploy/`.
 
 ## Work method
 

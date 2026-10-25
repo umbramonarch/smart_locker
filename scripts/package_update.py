@@ -146,8 +146,8 @@ def _is_excluded_rel_path(rel_posix: str, *, with_deps: bool) -> bool:
         return True
 
     if not with_deps:
-        if rel_posix.startswith("deploy/wheelhouse/") and (
-            lower_name.endswith(".whl") or lower_name.endswith(".tar.gz")
+        if rel_posix.startswith("deploy/wheelhouse/") and lower_name.endswith(
+            (".whl", ".tar.gz")
         ):
             return True
         if rel_posix.startswith("deploy/system-packages/") and lower_name.endswith(".deb"):
@@ -328,11 +328,15 @@ def list_removable_drives() -> list[Path]:
     return drives
 
 
-def resolve_update_dest(dest_arg: str | None) -> Path | None:
+def resolve_update_dest(
+    dest_arg: str | None, *, drives: list[Path] | None = None
+) -> Path | None:
     """Resolve the destination ``.zip`` path on a USB stick or folder.
 
     Args:
         dest_arg: ``--dest`` CLI value, or None to auto-detect a single removable drive.
+        drives: Optional pre-discovered removable drive list (defaults to
+            ``list_removable_drives()``).
 
     Returns:
         Destination ``.zip`` path, or None if no external copy was requested/found.
@@ -346,11 +350,11 @@ def resolve_update_dest(dest_arg: str | None) -> Path | None:
             return dest
         return dest / UPDATE_ZIP_NAME
 
-    drives = list_removable_drives()
-    if len(drives) == 1:
-        return drives[0] / UPDATE_ZIP_NAME
-    if len(drives) > 1:
-        letters = ", ".join(str(path) for path in drives)
+    detected = list_removable_drives() if drives is None else drives
+    if len(detected) == 1:
+        return detected[0] / UPDATE_ZIP_NAME
+    if len(detected) > 1:
+        letters = ", ".join(str(path) for path in detected)
         print(
             f"Several removable drives: {letters}. Pass --dest D:\\",
             file=sys.stderr,

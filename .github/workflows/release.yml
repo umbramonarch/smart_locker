@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing vX.Y.Z tag to package and publish (v0.3.0+; earlier tags predate lint_repo.py and package_update.py)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install system build prerequisites for pyscard
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y swig libpcsclite-dev pcscd
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Verify repository static analysis and version parity
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            TAG="$INPUT_TAG"
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          EXACT_TAG="$(git describe --tags --exact-match HEAD)"
+          CODE_TAG="$(python -c 'import smart_locker; print(f"v{smart_locker.__version__}")')"
+          if [ "$EXACT_TAG" != "$TAG" ] || [ "$CODE_TAG" != "$TAG" ]; then
+            echo "Release tag mismatch: expected=$TAG git_describe=$EXACT_TAG code=$CODE_TAG" >&2
+            exit 1
+          fi
+          python -m scripts.lint_repo
+
+      - name: Build smart_locker_update.zip
+        run: |
+          python -m scripts.package_update
+          test -f smart_locker_update.zip
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            TAG="$INPUT_TAG"
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          VER="${TAG#v}"
+          python - "$VER" <<'PY'
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, text, flags=re.M | re.S)
+          body = m.group(1).strip() if m else f"Release v{ver}"
+          pathlib.Path("release_notes.md").write_text(body + "\n", encoding="utf-8")
+          PY
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with smart_locker_update.zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" smart_locker_update.zip --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" smart_locker_update.zip \
+              --title "Smart Locker $TAG" \
+              --notes-file release_notes.md \
+              --generate-notes
+          fi

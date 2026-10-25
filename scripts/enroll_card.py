@@ -77,7 +77,7 @@ def _normalize_uid(raw: str) -> str:
             f"ERROR: --uid '{raw}' is not valid hex "
             "(expected an even number of hex digits, e.g. AABBCCDD)."
         )
-        raise SystemExit(2)
+        raise SystemExit(2) from None
     return cleaned
 
 
@@ -106,7 +106,7 @@ def _enroll(uid: str, name: str, role: str) -> None:
             )
         except ValueError as e:
             print(f"ERROR: {e}")
-            raise SystemExit(1)
+            raise SystemExit(1) from None
         print(
             f"Enrolled: {user.display_name} "
             f"(id={user.id}, role={role}, UID={_mask_uid(uid)})"

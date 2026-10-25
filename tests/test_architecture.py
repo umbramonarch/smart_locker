@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from scripts import lint_repo
 from smart_locker.api.routes import router
 from smart_locker.api.server import create_app
 
@@ -290,3 +291,274 @@ class TestOpenApiSchemaExport:
         exported = json.loads((REPO_ROOT / "docs" / "openapi.json").read_text(encoding="utf-8"))
 
         assert exported == create_app().openapi()
+
+
+class TestRepositoryStaticAnalyzer:
+    """Full repository static analysis (scripts/lint_repo.py) passes."""
+
+    def test_all_eight_subpackages_obey_layer_boundaries(self):
+        """All 8 smart_locker subpackages obey ALLOWED_LAYER_IMPORTS."""
+        assert lint_repo.check_layer_boundaries(REPO_ROOT) == []
+
+    def test_file_headers_and_filename_parity(self):
+        """Every Python and frontend file has a valid header block."""
+        assert lint_repo.check_file_headers(REPO_ROOT) == []
+
+    def test_frontend_dom_ids_and_no_duplicates(self):
+        """No duplicate HTML IDs and every static JS getElementById resolves."""
+        assert lint_repo.check_frontend_dom_ids(REPO_ROOT) == []
+
+    def test_frontend_css_variables_defined(self):
+        """Every CSS custom property var(--foo) without fallback is defined."""
+        assert lint_repo.check_frontend_css_variables(REPO_ROOT) == []
+
+    def test_frontend_api_paths_and_sse_events_match_backend(self):
+        """Frontend /api/... calls match docs/openapi.json and SSE events match."""
+        assert lint_repo.check_frontend_api_and_sse_contracts(REPO_ROOT) == []
+
+    def test_kiosk_inputs_suppress_native_osk(self):
+        """Every text/search <input> in index.html sets inputmode='none'."""
+        assert lint_repo.check_kiosk_inputs_suppress_native_osk(REPO_ROOT) == []
+
+    def test_deploy_lf_endings_and_env_template_parity(self):
+        """Deploy files use LF and .env templates document all settings.py vars."""
+        assert lint_repo.check_deploy_and_env_templates(REPO_ROOT) == []
+
+    def test_env_template_check_catches_missing_env_int_or_unanchored_var(
+        self, tmp_path
+    ):
+        """check_deploy_and_env_templates checks _env_int vars and anchored KEY= lines."""
+        (tmp_path / "config").mkdir()
+        (tmp_path / "deploy").mkdir()
+        (tmp_path / "config" / "settings.py").write_text(
+            'A = os.getenv("SMART_LOCKER_FOO", "1")\n'
+            'B = _env_int("SMART_LOCKER_BAR", 5, minimum=1)\n',
+            encoding="utf-8",
+        )
+        # Mentioning SMART_LOCKER_BAR only in prose (not ^#?\s*KEY=) must fail.
+        (tmp_path / ".env.example").write_text(
+            "SMART_LOCKER_FOO=1\n# See SMART_LOCKER_BAR in docs\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "deploy" / ".env.pi.example").write_bytes(
+            b"SMART_LOCKER_FOO=1\n# SMART_LOCKER_BAR=5\n"
+        )
+        errs = lint_repo.check_deploy_and_env_templates(tmp_path)
+        assert errs == [
+            "config/settings.py variable SMART_LOCKER_BAR missing from .env.example"
+        ]
+
+    def test_version_and_release_metadata_parity(self):
+        """smart_locker.__version__, OpenAPI, CHANGELOG, README, and git tags match."""
+        assert lint_repo.check_version_and_release_metadata(REPO_ROOT) == []
+
+    def test_version_check_catches_drift_and_invalid_rc_tags(self, tmp_path):
+        """check_version_and_release_metadata flags OpenAPI/CHANGELOG/README/tag drift."""
+        (tmp_path / "smart_locker").mkdir()
+        (tmp_path / "docs").mkdir()
+        (tmp_path / ".git" / "refs" / "tags").mkdir(parents=True)
+        (tmp_path / "smart_locker" / "__init__.py").write_text(
+            '__version__ = "0.2.0"\n', encoding="utf-8"
+        )
+        (tmp_path / "docs" / "openapi.json").write_text(
+            json.dumps({"info": {"version": "0.1.0"}}), encoding="utf-8"
+        )
+        (tmp_path / "CHANGELOG.md").write_text(
+            "## [Unreleased]\n\n## [0.1.0] — 2026-08-20\n", encoding="utf-8"
+        )
+        (tmp_path / "README.md").write_text(
+            "tagged `v0.1.0` (2026-08-20)\n", encoding="utf-8"
+        )
+        (tmp_path / ".git" / "refs" / "tags" / "v0.1.0").write_text(
+            "abc\n", encoding="utf-8"
+        )
+        (tmp_path / ".git" / "refs" / "tags" / "v0.2.0-rc1").write_text(
+            "def\n", encoding="utf-8"
+        )
+
+        errs = lint_repo.check_version_and_release_metadata(tmp_path)
+        assert len(errs) == 5
+        assert any("docs/openapi.json info.version='0.1.0'" in e for e in errs)
+        assert any("CHANGELOG.md latest release heading [0.1.0]" in e for e in errs)
+        assert any("README.md Status section" in e for e in errs)
+        assert any("v0.2.0-rc1" in e for e in errs)
+        assert any("Highest git tag 'v0.1.0'" in e for e in errs)
+
+    def test_version_check_allows_one_release_ahead_on_release_branch(self, tmp_path):
+        """check_version_and_release_metadata allows bumping to next release before tagging."""
+        (tmp_path / "smart_locker").mkdir()
+        (tmp_path / "docs").mkdir()
+        (tmp_path / ".git" / "refs" / "tags").mkdir(parents=True)
+        (tmp_path / "smart_locker" / "__init__.py").write_text(
+            '__version__ = "0.3.0"\n', encoding="utf-8"
+        )
+        (tmp_path / "docs" / "openapi.json").write_text(
+            json.dumps({"info": {"version": "0.3.0"}}), encoding="utf-8"
+        )
+        (tmp_path / "CHANGELOG.md").write_text(
+            "## [Unreleased]\n\n## [0.3.0] — 2026-10-25\n\n## [0.2.0] — 2026-09-01\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "README.md").write_text(
+            "tagged `v0.3.0` (2026-10-25)\n", encoding="utf-8"
+        )
+        (tmp_path / ".git" / "refs" / "tags" / "v0.1.0").write_text(
+            "abc\n", encoding="utf-8"
+        )
+        (tmp_path / ".git" / "refs" / "tags" / "v0.2.0").write_text(
+            "def\n", encoding="utf-8"
+        )
+
+        assert lint_repo.check_version_and_release_metadata(tmp_path) == []
+
+        # Skipping a version (e.g. 0.4.0 when highest tag is v0.2.0) is still rejected
+        (tmp_path / "smart_locker" / "__init__.py").write_text(
+            '__version__ = "0.4.0"\n', encoding="utf-8"
+        )
+        (tmp_path / "docs" / "openapi.json").write_text(
+            json.dumps({"info": {"version": "0.4.0"}}), encoding="utf-8"
+        )
+        (tmp_path / "CHANGELOG.md").write_text(
+            "## [0.4.0] — 2026-10-25\n", encoding="utf-8"
+        )
+        (tmp_path / "README.md").write_text(
+            "tagged `v0.4.0` (2026-10-25)\n", encoding="utf-8"
+        )
+        errs = lint_repo.check_version_and_release_metadata(tmp_path)
+        assert len(errs) == 1
+        assert "Highest git tag 'v0.2.0'" in errs[0]
+
+    def test_internal_doc_and_adr_links_resolve(self):
+        """Every relative Markdown link and Python ADR reference resolves on disk."""
+        assert lint_repo.check_internal_doc_and_adr_links(REPO_ROOT) == []
+
+    def test_doc_and_adr_link_check_catches_missing_targets(self, tmp_path):
+        """check_internal_doc_and_adr_links catches broken links and deleted ADRs."""
+        (tmp_path / "docs" / "adr").mkdir(parents=True)
+        (tmp_path / "smart_locker").mkdir()
+        (tmp_path / "docs" / "adr" / "0001-uid-hmac-and-aes.md").write_text(
+            "# ADR 0001\n", encoding="utf-8"
+        )
+        (tmp_path / "README.md").write_text(
+            "See [Guide](missing-guide.md) and [OK](docs/adr/0001-uid-hmac-and-aes.md).\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "smart_locker" / "sample.py").write_text(
+            "# See docs/adr/0008-dashboard-auth-model.md and ADR 0099\n",
+            encoding="utf-8",
+        )
+        errs = lint_repo.check_internal_doc_and_adr_links(tmp_path)
+        assert len(errs) == 3
+        assert any("missing-guide.md" in e for e in errs)
+        assert any("0008-dashboard-auth-model.md" in e for e in errs)
+        assert any("ADR 0099" in e for e in errs)
+
+    def test_frontend_data_action_parity(self):
+        """Every closest('[data-...]') delegation selector in JS is rendered."""
+        assert lint_repo.check_frontend_data_action_parity(REPO_ROOT) == []
+
+    def test_frontend_data_action_check_catches_dead_selector(self, tmp_path):
+        """check_frontend_data_action_parity flags unrendered data-* delegation hooks and accepts dataset assignments."""
+        fe = tmp_path / "smart_locker" / "frontend"
+        fe.mkdir(parents=True)
+        (fe / "index.html").write_text("<div data-live='1'></div>", encoding="utf-8")
+        (fe / "app.js").write_text(
+            "// Mentioning data-dead-btn in a comment, duplicate selector, or dataset read/comparison is not rendering\n"
+            "el.closest('[data-live]'); el.closest('[data-via-dataset]');\n"
+            "el.dataset.viaDataset = '1';\n"
+            "el.closest('[data-dead-btn]'); el.closest('[data-dead-btn]');\n"
+            "if (el.dataset.deadBtn === '1') { console.log(el.dataset.deadBtn); }\n",
+            encoding="utf-8",
+        )
+        (fe / "dashboard.html").write_text("", encoding="utf-8")
+        (fe / "dashboard.js").write_text("", encoding="utf-8")
+
+        errs = lint_repo.check_frontend_data_action_parity(tmp_path)
+        assert len(errs) == 1
+        assert "data-dead-btn" in errs[0]
+
+    def test_update_zip_exclusion_parity(self):
+        """package_update.py, appliance.py, and update.sh share identical skip sets."""
+        assert lint_repo.check_update_zip_exclusion_parity(REPO_ROOT) == []
+
+    def test_update_zip_exclusion_check_catches_drift(self, tmp_path):
+        """check_update_zip_exclusion_parity detects drifted exclusion lists."""
+        (tmp_path / "scripts").mkdir()
+        (tmp_path / "smart_locker" / "services").mkdir(parents=True)
+        (tmp_path / "deploy" / "install").mkdir(parents=True)
+        (tmp_path / "scripts" / "package_update.py").write_text(
+            'SKIP_DIR_NAMES = frozenset({".git", "logs"})\n'
+            'SKIP_FILE_NAMES = frozenset({".env"})\n'
+            'SKIP_FILE_SUFFIXES = (".db", ".key")\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "smart_locker" / "services" / "appliance.py").write_text(
+            '_SKIP_EXTRACT_DIRS = frozenset({".git", "logs"})\n'
+            '_SKIP_EXTRACT_FILES = frozenset({".env"})\n'
+            '_SKIP_EXTRACT_SUFFIXES = (".db",)\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "deploy" / "install" / "update.sh").write_text(
+            'SKIP_DIRS = {".git", "logs"}\n'
+            'SKIP_FILES = {".env"}\n'
+            'SKIP_SUFFIXES = (".db",)\n',
+            encoding="utf-8",
+        )
+
+        errs = lint_repo.check_update_zip_exclusion_parity(tmp_path)
+        assert len(errs) == 1
+        assert "suffixes" in errs[0]
+
+    def test_appliance_security_invariants(self):
+        """Appliance security and CIFS invariants pass across the repository."""
+        assert lint_repo.check_appliance_security_invariants(REPO_ROOT) == []
+
+    def test_appliance_security_check_catches_violations(self, tmp_path):
+        """check_appliance_security_invariants catches PollingObserver, FAKE_READER, and source .env."""
+        (tmp_path / "smart_locker").mkdir()
+        (tmp_path / "deploy").mkdir()
+        (tmp_path / "smart_locker" / "bad.py").write_text(
+            "from watchdog.observers.polling import PollingObserver\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "deploy" / "bad.sh").write_text(
+            "#!/bin/bash\nSMART_LOCKER_FAKE_READER=1\nsource /app/.env\n",
+            encoding="utf-8",
+        )
+
+        errs = lint_repo.check_appliance_security_invariants(tmp_path)
+        assert len(errs) == 3
+        assert any("PollingObserver" in e for e in errs)
+        assert any("SMART_LOCKER_FAKE_READER" in e for e in errs)
+        assert any("sources .env" in e for e in errs)
+
+    def test_duplicate_code_detection_passes(self):
+        """No duplicate Python function implementations exist across the codebase."""
+        assert lint_repo.check_duplicate_code(REPO_ROOT) == []
+
+    def test_duplicate_code_check_catches_copy_paste_functions(self, tmp_path):
+        """check_duplicate_code flags two functions with identical AST bodies (>= 5 statements)."""
+        (tmp_path / "smart_locker").mkdir()
+        body = (
+            "    a = 1\n"
+            "    b = 2\n"
+            "    c = a + b\n"
+            "    d = c * 2\n"
+            "    return d\n"
+        )
+        (tmp_path / "smart_locker" / "mod_a.py").write_text(
+            f"def alpha():\n    '''Doc A.'''\n{body}\n", encoding="utf-8"
+        )
+        (tmp_path / "smart_locker" / "mod_b.py").write_text(
+            f"def beta():\n    '''Doc B.'''\n{body}\n", encoding="utf-8"
+        )
+
+        errs = lint_repo.check_duplicate_code(tmp_path)
+        assert len(errs) == 1
+        assert "mod_a.py:1 (alpha)" in errs[0]
+        assert "mod_b.py:1 (beta)" in errs[0]
+
+    def test_cli_main_returns_zero(self):
+        """python -m scripts.lint_repo exits 0 on the clean repository."""
+        assert lint_repo.main() == 0
+

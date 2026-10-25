@@ -22,8 +22,6 @@ from smartcard.System import readers as list_readers
 from config.settings import READER_NAME_FILTER
 from smart_locker.nfc.apdu import (
     APDUResponse,
-    GET_FIRMWARE_VERSION,
-    DISABLE_BUZZER,
     build_authenticate,
     build_load_key,
     build_read_binary,

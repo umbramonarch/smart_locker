@@ -589,7 +589,7 @@ MAX_ZIP_ENTRIES = 10_000
 MAX_ZIP_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
 SKIP_DIRS = {".git", ".venv", "venv", "logs", "backups", "locker-updates", ".update-staging", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"}
 SKIP_FILES = {".env", "last_sync.json", "pending_cleared_pms.json", "smart_locker_update.zip"}
-SKIP_SUFFIXES = (".db", ".db-wal", ".db-shm", ".db-journal", ".sqlite", ".key", ".pyc", ".pyo")
+SKIP_SUFFIXES = (".db", ".db-wal", ".db-shm", ".db-journal", ".sqlite", ".key", ".pyc", ".pyo", ".zip.tmp")
 
 staging_dir.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(zip_path, "r") as zf:

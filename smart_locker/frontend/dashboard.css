@@ -360,6 +360,38 @@ body {
 #devices-table th:nth-child(8),
 #devices-table td:nth-child(8) { width: 12%; }
 
+/* NFC Device Tag Binding: Slot, PM, Name, Tag, Actions. The Actions column
+   holds a multi-button toolbar, so it gets the largest share and the tables
+   fit the widened overlay card without horizontal scrolling. */
+#admin-tags-table th:nth-child(1),
+#admin-tags-table td:nth-child(1) { width: 7%; }
+#admin-tags-table th:nth-child(2),
+#admin-tags-table td:nth-child(2) { width: 13%; }
+#admin-tags-table th:nth-child(3),
+#admin-tags-table td:nth-child(3) { width: 30%; }
+#admin-tags-table th:nth-child(4),
+#admin-tags-table td:nth-child(4) { width: 10%; }
+#admin-tags-table th:nth-child(5),
+#admin-tags-table td:nth-child(5) { width: 40%; }
+
+/* Registered Users: Name, Role, Active, Registered, Actions. */
+#admin-users-table th:nth-child(1),
+#admin-users-table td:nth-child(1) { width: 26%; }
+#admin-users-table th:nth-child(2),
+#admin-users-table td:nth-child(2) { width: 20%; }
+#admin-users-table th:nth-child(3),
+#admin-users-table td:nth-child(3) { width: 8%; }
+#admin-users-table th:nth-child(4),
+#admin-users-table td:nth-child(4) { width: 14%; }
+#admin-users-table th:nth-child(5),
+#admin-users-table td:nth-child(5) { width: 32%; }
+
+/* Right-aligned action toolbars pair with right-aligned column headers. */
+#admin-tags-table th:last-child,
+#admin-users-table th:last-child {
+  text-align: right;
+}
+
 /* --- Status badges ------------------------------------------------------- */
 .status-badge {
   display: inline-block;
@@ -579,7 +611,7 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  width: min(960px, 100%);
+  width: min(1200px, 96vw);
   padding: 1.25rem 1.5rem 1.5rem;
   margin-bottom: 2rem;
 }
@@ -634,12 +666,12 @@ body {
   font-size: 0.8rem;
   font-weight: 600;
   padding: 0.3rem 0.6rem;
-  margin-right: 0.35rem;
   border-radius: 4px;
   cursor: pointer;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
+  white-space: nowrap;
 }
 
 .admin-tag-bind {
@@ -729,32 +761,68 @@ body {
 #slot-dialog { z-index: 50; }
 .user-role-select { font-family: var(--font-body); font-size: 0.85rem; padding: 0.25rem 0.5rem; border-radius: 4px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
 
-.user-role-controls,
-.admin-user-actions {
+.user-role-controls {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   white-space: nowrap;
 }
 
-.user-role-controls .admin-tag-btn,
+/* Action toolbars: right-aligned flex rows that wrap group-by-group instead
+   of breaking mid-group or overflowing the table when space is tight. */
+.admin-row-actions,
+.admin-user-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+/* Segment primary tag actions, neutral edit actions, and danger/status
+   actions with a thin divider between the groups. */
+.admin-action-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.admin-action-group + .admin-action-group {
+  padding-left: 0.8rem;
+  border-left: 1px solid var(--border);
+}
+
+.admin-action-group.admin-action-danger {
+  border-left-color: rgba(239, 68, 68, 0.35);
+}
+
+/* Uniform action buttons: fixed height, centred label, and enough horizontal
+   padding that longer labels like "Deactivate" never touch the border. */
+.admin-row-actions .admin-tag-btn,
 .admin-user-actions .admin-tag-btn {
-  margin-right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.85rem;
+  padding: 0 0.7rem;
+  line-height: 1;
 }
 
 .admin-user-actions .admin-tag-btn {
   min-width: 4.75rem;
 }
 
+/* Deactivate is a reversible status toggle: warning amber, visually distinct
+   from the permanent red Delete action. */
 .admin-user-remove {
-  border-color: rgba(239, 112, 112, 0.55);
-  color: #f3a1a1;
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--status-borrowed);
 }
 
 .admin-user-remove:hover {
-  border-color: #ef7070;
-  background: rgba(239, 112, 112, 0.1);
-  color: #ffc1c1;
+  border-color: var(--status-borrowed);
+  background: var(--status-borrowed-bg);
+  color: #fbbf24;
 }
 
 /* Inactive (soft-deactivated) user rows stay visible but muted. */

@@ -8,31 +8,22 @@ Description: Tests for self-registration (approved-name gate plus the Plan 06
 Project: smart_locker/tests/api
 Notes: Run with: python -m pytest tests/api/test_register.py -v
 """
-import asyncio
-from unittest.mock import MagicMock
-
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
 from smart_locker.database.models import (
     DeviceStatus,
     TransactionLog,
     TransactionType,
-    UserRole,
 )
 from smart_locker.database.repositories import (
     DeviceRepository,
     RegistrantRepository,
     UserRepository,
 )
-from smart_locker.security.hashing import compute_uid_hmac
-
-import smart_locker.api.app_context as ctx_module
 from tests.api.helpers import catalog_workbook
+
 
 class TestRegistrantEndpoints:
     """Tests for the registrant list and registration validation API endpoints."""
@@ -72,13 +63,21 @@ class TestRegistrantEndpoints:
         assert "Alice" not in names
         assert "Bob" in names
 
-    def test_register_validates_against_registrants(self, client, db_session, mock_context):
-        """POST /api/register rejects names not in the registrants list."""
+    def test_register_validates_against_registrants(
+        self, client, db_session, mock_context, admin_user
+    ):
+        """POST /api/register rejects names not in the registrants list and includes active admin names."""
         # No registrants exist — any name should be rejected
         mock_context.pending_registration = None
+        reg_resp = client.get("/api/registrants")
+        assert reg_resp.status_code == 200
+        assert reg_resp.json()["admin_names"] == [admin_user.display_name]
+
         resp = client.post("/api/register", json={"name": "Unknown Person"})
         assert resp.status_code == 403
-        assert "approved list" in resp.json()["detail"].lower()
+        detail = resp.json()["detail"]
+        assert "approved list" in detail.lower()
+        assert admin_user.display_name in detail
 
     def test_register_accepts_approved_name(self, client, db_session, mock_context):
         """POST /api/register accepts a name that exists in the registrants list."""

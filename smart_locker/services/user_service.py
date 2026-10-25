@@ -278,6 +278,22 @@ class UserService:
         return UserRepository.find_first_active_admin(session)
 
     @staticmethod
+    def get_active_admin_names(session: Session) -> list[str]:
+        """Return display names of all active admin users, sorted alphabetically.
+
+        Args:
+            session: Active database session.
+
+        Returns:
+            Sorted list of active admin display names.
+        """
+        return [
+            u.display_name
+            for u in UserRepository.list_all(session)
+            if u.is_active and u.role == UserRole.ADMIN
+        ]
+
+    @staticmethod
     def get_available_registrants(session: Session) -> list[str]:
         """Return registrant names available for self-registration.
 

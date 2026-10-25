@@ -17,7 +17,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
@@ -267,7 +267,7 @@ def _cell_str(row: tuple[Any, ...], idx: int | None) -> str | None:
     if idx is None or row[idx] is None:
         return None
     val = str(row[idx]).strip()
-    return val if val else None
+    return val or None
 
 
 def _load_rows(

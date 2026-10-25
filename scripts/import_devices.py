@@ -18,11 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config.logging_config import setup_logging
 from smart_locker.database.engine import get_engine, init_db
-from smart_locker.sync.source_import import (
-    ImportResult,
-    find_column,
-    import_from_source_excel,
-)
+from smart_locker.sync.source_import import import_from_source_excel
 
 
 def main() -> None:

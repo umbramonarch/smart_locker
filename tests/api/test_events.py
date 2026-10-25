@@ -8,20 +8,10 @@ Notes: Run with: python -m pytest tests/api/test_events.py -v
 """
 import asyncio
 import contextlib
-from unittest.mock import MagicMock
-
-import pytest
-from fastapi.testclient import TestClient
-
-from smart_locker.api.app_context import PendingRegistration, PendingTagBind
-from smart_locker.api.routes import router
-from smart_locker.auth.session_manager import SessionManager
-from smart_locker.database.models import DeviceStatus, UserRole
-from smart_locker.database.repositories import DeviceRepository, RegistrantRepository, UserRepository
-from smart_locker.security.hashing import compute_uid_hmac
 
 import smart_locker.api.app_context as ctx_module
 from smart_locker.api.app_context import AppContext
+
 
 class TestSseEvents:
     """GET /api/events must fan-out so a second client cannot starve the kiosk."""

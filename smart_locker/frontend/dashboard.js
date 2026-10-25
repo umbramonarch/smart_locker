@@ -230,12 +230,20 @@ async function fetchOwners(lockerDevice = false) {
     if (typeof data.in_locker_token === 'string' && data.in_locker_token.trim()) {
       ownerInLockerToken = data.in_locker_token.trim();
     }
+    const isLockerToken = (val) => {
+      const low = (val || '').trim().toLowerCase();
+      return !low
+        || low === 'locker'
+        || low === 'in locker'
+        || low === 'available'
+        || low === (ownerInLockerToken || '').trim().toLowerCase();
+    };
     const merged = [];
     const seen = new Set();
     const add = (n) => {
       const name = (n || '').trim();
       const key = name.toLowerCase();
-      if (!name || seen.has(key)) return;
+      if (!name || isLockerToken(name) || seen.has(key)) return;
       seen.add(key);
       merged.push(name);
     };
@@ -515,7 +523,7 @@ function renderDevices() {
 
   tbody.innerHTML = data.map(d => `
     <tr>
-      <td>${slotCell(d)}</td>
+      <td>${esc(d.locker_slot ?? '—')}</td>
       <td>${esc(d.pm_number)}</td>
       <td>${esc(d.name)}</td>
       <td>${esc(d.device_type ?? '')}</td>
@@ -563,16 +571,21 @@ function esc(str) {
 
 
 /**
- * Clickable owner / location cell for Inventory and Locker.
+ * Owner / location cell for Inventory and Locker.
+ * Locker-registered devices render plain read-only text on the main tabs
+ * (borrower and slot edits for locker devices are restricted to the 5-tap
+ * Admin overlay and Kiosk Admin); non-locker catalog rows on Inventory
+ * render a clickable button to update Excel Location.
  *
  * @param {string} pm - Equipment number.
  * @param {string} owner - Current owner text (may be empty).
  * @param {boolean} [inLocker=false] - True for locker-registered devices.
- * @returns {string} Button HTML.
+ * @returns {string} Cell HTML.
  */
 function ownerCell(pm, owner, inLocker = false) {
   const text = owner || '—';
-  return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}" data-in-locker="${inLocker ? '1' : '0'}">${esc(text)}</button>`;
+  if (inLocker) return esc(text);
+  return `<button type="button" class="owner-btn" data-pm="${esc(pm)}" data-owner="${esc(owner || '')}" data-in-locker="0">${esc(text)}</button>`;
 }
 
 
@@ -944,9 +957,6 @@ function renderAdminOverlay() {
       const loanBadge = (u.borrowed_count || 0) > 0
         ? `<span class="user-loan-badge">${u.borrowed_count} borrowed</span>`
         : '';
-      const bindCard = u.has_card === false
-        ? `<button type="button" class="admin-tag-btn admin-tag-bind" data-bind-user-name="${esc(u.display_name)}" data-bind-user-id="${u.id}" data-bind-user-active="${u.is_active ? '1' : '0'}">Bind card</button>`
-        : '';
       const activeToggle = u.is_active
         ? `<button type="button" class="admin-tag-btn admin-user-remove" data-remove-id="${u.id}" data-remove-name="${esc(u.display_name)}">Deactivate</button>`
         : `<button type="button" class="admin-tag-btn admin-user-reactivate" data-reactivate-id="${u.id}" data-reactivate-name="${esc(u.display_name)}">Reactivate</button>`;
@@ -966,10 +976,15 @@ function renderAdminOverlay() {
         <td>${esc(u.registered_at)}</td>
         <td>
           <div class="admin-user-actions">
-            ${bindCard}
-            <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
-            ${activeToggle}
-            <button type="button" class="admin-tag-btn admin-user-delete" data-delete-user-id="${u.id}" data-delete-user-name="${esc(u.display_name)}">Delete</button>
+            <div class="admin-action-group">
+              <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
+            </div>
+            <div class="admin-action-group">
+              ${activeToggle}
+            </div>
+            <div class="admin-action-group admin-action-danger">
+              <button type="button" class="admin-tag-btn admin-user-delete" data-delete-user-id="${u.id}" data-delete-user-name="${esc(u.display_name)}">Delete</button>
+            </div>
           </div>
         </td>
       </tr>
@@ -983,14 +998,16 @@ function renderAdminOverlay() {
   if (!tagsBody) return;
   tagsBody.innerHTML = devicesData.map(d => {
     const tagged = !!d.has_tag;
-    const bindLabel = tagged ? 'Replace tag' : 'Bind';
-    const unbind = tagged
-      ? `<button type="button" class="admin-tag-btn" data-unbind-pm="${esc(d.pm_number)}">Unbind</button>`
+    const unbindGroup = tagged
+      ? `<div class="admin-action-group"><button type="button" class="admin-tag-btn" data-unbind-pm="${esc(d.pm_number)}">Unbind</button></div>`
       : '';
     const slotAction = `<button type="button" class="admin-tag-btn" data-slot-id="${esc(d.id != null ? String(d.id) : '')}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(d.locker_slot != null ? String(d.locker_slot) : '')}">Slot</button>`;
     const ownerAction = `<button type="button" class="admin-tag-btn" data-pm="${esc(d.pm_number)}" data-owner="${esc(d.borrower_name || '')}" data-in-locker="1">Owner</button>`;
     const deleteAction = d.id != null
       ? `<button type="button" class="admin-tag-btn admin-device-delete" data-delete-device-id="${esc(String(d.id))}" data-delete-device-pm="${esc(d.pm_number)}" data-delete-device-name="${esc(d.name)}" data-delete-device-borrower="${esc(d.borrower_name || '')}">Delete Device</button>`
+      : '';
+    const deleteGroup = deleteAction
+      ? `<div class="admin-action-group admin-action-danger">${deleteAction}</div>`
       : '';
     return `
       <tr>
@@ -999,11 +1016,14 @@ function renderAdminOverlay() {
         <td>${esc(d.name)}</td>
         <td>${tagged ? 'Tagged' : 'No tag'}</td>
         <td>
-          <button type="button" class="admin-tag-btn admin-tag-bind" data-bind-pm="${esc(d.pm_number)}">${bindLabel}</button>
-          ${unbind}
-          ${slotAction}
-          ${ownerAction}
-          ${deleteAction}
+          <div class="admin-row-actions">
+            ${unbindGroup}
+            <div class="admin-action-group">
+              ${slotAction}
+              ${ownerAction}
+            </div>
+            ${deleteGroup}
+          </div>
         </td>
       </tr>
     `;
@@ -1049,35 +1069,6 @@ function renderAdminTransactions() {
         <td>${esc(t.notes || '')}</td>
       </tr>
     `).join('');
-}
-
-
-/**
- * Arm a 60s bind window on the Pi; the sticker must be tapped at the kiosk.
- *
- * @param {string} pm - Locker PM number.
- */
-async function armBind(pm) {
-  const status = document.getElementById('admin-tag-status');
-  if (status) status.textContent = '';
-  try {
-    const res = await fetch('/api/dashboard/bind-tag', {
-      method: 'POST',
-      headers: dashboardJsonHeaders(),
-      body: JSON.stringify({ pm_number: pm }),
-    });
-    let detail = 'Could not arm bind.';
-    try {
-      const body = await res.json();
-      if (body && body.message) detail = String(body.message);
-      else if (body && body.detail) detail = String(body.detail);
-    } catch (_) { /* keep default */ }
-    if (status) status.textContent = res.ok
-      ? `${detail} (${pm})`
-      : detail;
-  } catch (_) {
-    if (status) status.textContent = 'Could not arm bind.';
-  }
 }
 
 
@@ -1386,92 +1377,6 @@ async function deleteDevicePermanently(deviceId, pm, name, btn, borrower) {
 }
 
 
-/** Poll timer for a dashboard-armed user card enrollment window. */
-let userBindPollTimer = 0;
-
-
-/**
- * Arm a 60s card-enrollment window for a cardless ("Pending Card") user.
- * The work card must be tapped on the locker reader within the window; the
- * tap claims the existing cardless user row. Status polls until the window
- * resolves so the outcome is visible without leaving the overlay.
- *
- * @param {string} displayName - Display name of the cardless user.
- * @param {number|null} [userId] - User id, when known (used to reactivate).
- * @param {boolean} [isActive] - False when the row is soft-deactivated.
- * @returns {Promise<void>}
- */
-async function armUserCardBind(displayName, userId, isActive) {
-  const status = document.getElementById('admin-users-status');
-  if (!displayName) return;
-  clearTimeout(userBindPollTimer);
-  if (status) status.textContent = '';
-  try {
-    // A soft-deactivated cardless row must be active before registration.
-    if (userId != null && isActive === false) {
-      const reactivateRes = await fetch(`/api/dashboard/users/${userId}/reactivate`, { method: 'POST' });
-      if (!reactivateRes.ok) {
-        let detail = 'Could not reactivate user.';
-        try {
-          const body = await reactivateRes.json();
-          if (body && body.detail) detail = String(body.detail);
-        } catch (_) { /* keep default */ }
-        if (status) status.textContent = detail;
-        return;
-      }
-    }
-    const res = await fetch('/api/dashboard/users/register', {
-      method: 'POST',
-      headers: dashboardJsonHeaders(),
-      body: JSON.stringify({ display_name: displayName }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (status) status.textContent = String(body.detail || 'Could not arm card binding.');
-      return;
-    }
-    if (status) {
-      status.textContent = `Tap ${displayName}'s card on the locker reader within ${body.expires_in || 60}s.`;
-    }
-    pollUserCardBind(String(body.enrollment_id || ''), displayName);
-  } catch (_) {
-    if (status) status.textContent = 'Could not arm card binding.';
-  }
-}
-
-
-/**
- * Poll a dashboard-armed enrollment window until it leaves 'pending'.
- * Stops when the overlay closes or the token is gone.
- *
- * @param {string} token - enrollment_id returned by the arm POST.
- * @param {string} displayName - Name being enrolled (for status text).
- * @returns {Promise<void>}
- */
-async function pollUserCardBind(token, displayName) {
-  if (!token) return;
-  const overlay = document.getElementById('admin-overlay');
-  if (overlay && overlay.hidden) return;
-  const status = document.getElementById('admin-users-status');
-  try {
-    const res = await fetch(`/api/dashboard/users/register/${token}`);
-    if (res.status === 404) return;
-    if (!res.ok) return;
-    const body = await res.json().catch(() => ({}));
-    if (body.state === 'pending') {
-      userBindPollTimer = setTimeout(() => pollUserCardBind(token, displayName), 2000);
-      return;
-    }
-    if (body.state === 'success') {
-      if (status) status.textContent = `Card enrolled for ${displayName}.`;
-      await Promise.all([fetchAdminTables(), fetchOwners()]);
-      return;
-    }
-    if (status && body.message) status.textContent = String(body.message);
-  } catch (_) { /* keep the arm message */ }
-}
-
-
 /* ── Event wiring ─────────────────────────────────────────────────────────── */
 
 /**
@@ -1531,8 +1436,6 @@ function initEvents() {
         current: slotOpen.dataset.slotCurrent ? Number(slotOpen.dataset.slotCurrent) : null,
       });
     }
-    const bindBtn = e.target.closest('[data-bind-pm]');
-    if (bindBtn) armBind(bindBtn.dataset.bindPm || '');
     const unbindBtn = e.target.closest('[data-unbind-pm]');
     if (unbindBtn) unbindTag(unbindBtn.dataset.unbindPm || '');
     const renameBtn = e.target.closest('[data-rename-id]');
@@ -1562,10 +1465,6 @@ function initEvents() {
         deleteDeviceBtn.dataset.deleteDeviceBorrower || ''
       );
     }
-    const bindUserBtn = e.target.closest('[data-bind-user-name]');
-    if (bindUserBtn) armUserCardBind(bindUserBtn.dataset.bindUserName || '',
-                                     bindUserBtn.dataset.bindUserId ? Number(bindUserBtn.dataset.bindUserId) : null,
-                                     bindUserBtn.dataset.bindUserActive !== '0');
   });
 
   const cancel = document.getElementById('owner-cancel');

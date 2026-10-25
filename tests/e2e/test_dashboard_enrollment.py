@@ -64,7 +64,7 @@ def test_dashboard_arm_then_card_tap_enrolls(e2e):
 def test_dashboard_arm_tap_enrolled_card_fails(e2e):
     """A card already enrolled (even inactive) cannot re-enroll."""
     h = e2e()
-    existing = add_user(h, ENROLLED_UID, display_name="Taken Card")
+    add_user(h, ENROLLED_UID, display_name="Taken Card")
     token = _arm(h, "Another Name")
 
     h.tap(ENROLLED_UID)
@@ -87,7 +87,7 @@ def test_dashboard_arm_tap_inactive_card_fails(e2e):
         u = UserRepository.find_by_id(db, uid)
         u.is_active = False
         db.commit()
-    token = _arm(h, "Fresh Name")
+    _arm(h, "Fresh Name")
     h.tap(ENROLLED_UID)
     payload = h.wait_event("registration_failed")
     assert "already registered" in payload["reason"].lower()
@@ -97,7 +97,7 @@ def test_dashboard_arm_tap_device_tag_fails(e2e):
     """A bound sticker cannot enroll as a work card."""
     h = e2e()
     add_device(h, name="Tagged Cam", pm_number="PM-TAG", tag_uid=TAG_UID)
-    token = _arm(h)
+    _arm(h)
     h.tap(TAG_UID)
     payload = h.wait_event("registration_failed")
     assert "bound to a device" in payload["reason"].lower()
@@ -133,7 +133,7 @@ def test_dashboard_arm_conflicts_with_session_and_bind(e2e):
 
     # End the session; arm a dashboard bind; the register arm then 409s.
     h.client.post("/api/session/end")
-    d = add_device(h, name="Bind Me", pm_number="PM-BIND", tag_uid=None)
+    add_device(h, name="Bind Me", pm_number="PM-BIND", tag_uid=None)
     r = h.client.post("/api/dashboard/bind-tag", json={"pm_number": "PM-BIND"})
     assert r.status_code == 200, r.text
     r = h.client.post(
