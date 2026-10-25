@@ -388,9 +388,14 @@ def start_registration(
             and existing_user.is_active
         )
     ):
+        admins = UserService.get_active_admin_names(db)
+        admin_suffix = f" ({', '.join(admins)})" if admins else ""
         raise HTTPException(
             status_code=403,
-            detail="Name not found in approved list. Contact an admin for manual registration.",
+            detail=(
+                "Name not found in approved list. "
+                f"Contact an admin{admin_suffix} for manual registration."
+            ),
         )
 
     # Claim the existing row's canonical spelling so the card binds to it.
@@ -454,17 +459,21 @@ def get_registrants(db: Session = Depends(get_db)) -> dict[str, list[str]]:
     Reads the ``registrants`` table (populated from the "Location"
     column during source Excel import) and filters out names that already have
     an active User record — those people are already registered and do not need
-    to appear in the selection list. No session required; this is a public
-    endpoint called from the idle/registration screen.
+    to appear in the selection list. Also includes ``admin_names`` (display
+    names of active admin users) so the kiosk can show who to contact for
+    manual registration or unrecognized card help. No session required; this
+    is a public endpoint called from the idle/registration screen.
 
     Args:
         db: Active database session (injected by ``get_db``).
 
     Returns:
-        dict: ``{"names": list[str]}`` — alphabetically sorted list of names
-              that have not yet registered.
+        dict: ``{"names": list[str], "admin_names": list[str]}``.
     """
-    return {"names": UserService.get_available_registrants(db)}
+    return {
+        "names": UserService.get_available_registrants(db),
+        "admin_names": UserService.get_active_admin_names(db),
+    }
 
 
 @router.post("/api/kiosk/display")

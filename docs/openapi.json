@@ -472,7 +472,7 @@
     "/api/registrants": {
       "get": {
         "summary": "Get Registrants",
-        "description": "Return the list of approved names available for self-registration.\n\nReads the ``registrants`` table (populated from the \"Location\"\ncolumn during source Excel import) and filters out names that already have\nan active User record \u2014 those people are already registered and do not need\nto appear in the selection list. No session required; this is a public\nendpoint called from the idle/registration screen.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``{\"names\": list[str]}`` \u2014 alphabetically sorted list of names\n          that have not yet registered.",
+        "description": "Return the list of approved names available for self-registration.\n\nReads the ``registrants`` table (populated from the \"Location\"\ncolumn during source Excel import) and filters out names that already have\nan active User record \u2014 those people are already registered and do not need\nto appear in the selection list. Also includes ``admin_names`` (display\nnames of active admin users) so the kiosk can show who to contact for\nmanual registration or unrecognized card help. No session required; this\nis a public endpoint called from the idle/registration screen.\n\nArgs:\n    db: Active database session (injected by ``get_db``).\n\nReturns:\n    dict: ``{\"names\": list[str], \"admin_names\": list[str]}``.",
         "operationId": "get_registrants_api_registrants_get",
         "responses": {
           "200": {

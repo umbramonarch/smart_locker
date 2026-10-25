@@ -230,12 +230,20 @@ async function fetchOwners(lockerDevice = false) {
     if (typeof data.in_locker_token === 'string' && data.in_locker_token.trim()) {
       ownerInLockerToken = data.in_locker_token.trim();
     }
+    const isLockerToken = (val) => {
+      const low = (val || '').trim().toLowerCase();
+      return !low
+        || low === 'locker'
+        || low === 'in locker'
+        || low === 'available'
+        || low === (ownerInLockerToken || '').trim().toLowerCase();
+    };
     const merged = [];
     const seen = new Set();
     const add = (n) => {
       const name = (n || '').trim();
       const key = name.toLowerCase();
-      if (!name || seen.has(key)) return;
+      if (!name || isLockerToken(name) || seen.has(key)) return;
       seen.add(key);
       merged.push(name);
     };
@@ -949,9 +957,6 @@ function renderAdminOverlay() {
       const loanBadge = (u.borrowed_count || 0) > 0
         ? `<span class="user-loan-badge">${u.borrowed_count} borrowed</span>`
         : '';
-      const bindCard = u.has_card === false
-        ? `<button type="button" class="admin-tag-btn admin-tag-bind" data-bind-user-name="${esc(u.display_name)}" data-bind-user-id="${u.id}" data-bind-user-active="${u.is_active ? '1' : '0'}">Bind card</button>`
-        : '';
       const activeToggle = u.is_active
         ? `<button type="button" class="admin-tag-btn admin-user-remove" data-remove-id="${u.id}" data-remove-name="${esc(u.display_name)}">Deactivate</button>`
         : `<button type="button" class="admin-tag-btn admin-user-reactivate" data-reactivate-id="${u.id}" data-reactivate-name="${esc(u.display_name)}">Reactivate</button>`;
@@ -972,7 +977,6 @@ function renderAdminOverlay() {
         <td>
           <div class="admin-user-actions">
             <div class="admin-action-group">
-              ${bindCard}
               <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
             </div>
             <div class="admin-action-group">
@@ -994,9 +998,8 @@ function renderAdminOverlay() {
   if (!tagsBody) return;
   tagsBody.innerHTML = devicesData.map(d => {
     const tagged = !!d.has_tag;
-    const bindLabel = tagged ? 'Replace tag' : 'Bind';
-    const unbind = tagged
-      ? `<button type="button" class="admin-tag-btn" data-unbind-pm="${esc(d.pm_number)}">Unbind</button>`
+    const unbindGroup = tagged
+      ? `<div class="admin-action-group"><button type="button" class="admin-tag-btn" data-unbind-pm="${esc(d.pm_number)}">Unbind</button></div>`
       : '';
     const slotAction = `<button type="button" class="admin-tag-btn" data-slot-id="${esc(d.id != null ? String(d.id) : '')}" data-slot-pm="${esc(d.pm_number)}" data-slot-name="${esc(d.name)}" data-slot-current="${esc(d.locker_slot != null ? String(d.locker_slot) : '')}">Slot</button>`;
     const ownerAction = `<button type="button" class="admin-tag-btn" data-pm="${esc(d.pm_number)}" data-owner="${esc(d.borrower_name || '')}" data-in-locker="1">Owner</button>`;
@@ -1014,10 +1017,7 @@ function renderAdminOverlay() {
         <td>${tagged ? 'Tagged' : 'No tag'}</td>
         <td>
           <div class="admin-row-actions">
-            <div class="admin-action-group">
-              <button type="button" class="admin-tag-btn admin-tag-bind" data-bind-pm="${esc(d.pm_number)}">${bindLabel}</button>
-              ${unbind}
-            </div>
+            ${unbindGroup}
             <div class="admin-action-group">
               ${slotAction}
               ${ownerAction}

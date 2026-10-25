@@ -97,6 +97,9 @@ async function loadSiteConfig() {
       if (changeJump) changeJump.setAttribute('maxlength', jumpMax);
     }
   } catch (_) { /* keep built-in label */ }
+  // Preload active admin names so "Contact an admin" hints on auth-failed and
+  // self-registration screens always list who to contact.
+  apiGetRegistrants();
 }
 
 /**
@@ -132,6 +135,7 @@ const S = {
   lastClickX: null,     // track click origin for circle reveal
   lastClickY: null,
   adminRegistration: false, // true when admin-initiated manual registration is in progress
+  adminNames: [],       // active admin display names from GET /api/registrants
   updating:   false,    // software-update overlay is up; SSE must not navigate
 };
 
@@ -304,20 +308,82 @@ async function apiCancelRegistration() {
 }
 
 /**
+ * Format a "Contact an admin…" message including active admin display names
+ * when available (e.g. "No names available. Contact an admin (Anas) for manual registration.").
+ * @param {string} prefix - Leading sentence (e.g. 'No names available.').
+ * @param {string} [purpose='for manual registration'] - Why the user should contact an admin.
+ * @returns {string}
+ */
+function formatContactAdminMessage(prefix, purpose = 'for manual registration') {
+  const admins = Array.isArray(S.adminNames) && S.adminNames.length > 0
+    ? ` (${S.adminNames.join(', ')})`
+    : '';
+  const suffix = purpose ? ` ${purpose}.` : '.';
+  return `${prefix} Contact an admin${admins}${suffix}`.trim();
+}
+
+/**
+ * Ensure any backend or UI error string that mentions contacting an admin
+ * includes the active admin display names when known.
+ * @param {string} msg - Raw message string.
+ * @returns {string}
+ */
+function withAdminNamesInText(msg) {
+  const text = String(msg || '');
+  if (!Array.isArray(S.adminNames) || S.adminNames.length === 0) return text;
+  const adminsLabel = S.adminNames.join(', ');
+  if (text.includes(adminsLabel)) return text;
+  return text.replace(
+    /contact an admin(?:istrator)?(?!\s*\()/i,
+    match => `${match} (${adminsLabel})`
+  );
+}
+
+/**
+ * Refresh the static "contact an admin" copy on the Auth Failed and Register
+ * screens whenever S.adminNames is updated.
+ */
+function updateContactAdminTexts() {
+  const authSub = document.querySelector('#screen-auth-failed .auth-sub');
+  if (authSub) {
+    const admins = Array.isArray(S.adminNames) && S.adminNames.length > 0
+      ? ` (${S.adminNames.join(', ')})`
+      : '';
+    authSub.innerHTML = '';
+    authSub.appendChild(document.createTextNode('This card is not registered in the system.'));
+    authSub.appendChild(document.createElement('br'));
+    authSub.appendChild(document.createTextNode(`Please contact an administrator${admins}.`));
+  }
+  const regSub = document.querySelector('#register-step-name .register-sub .reveal-inner');
+  if (regSub) {
+    regSub.textContent = Array.isArray(S.adminNames) && S.adminNames.length > 0
+      ? `Select your name — not listed? Contact admin (${S.adminNames.join(', ')})`
+      : 'Select your name to get started';
+  }
+}
+
+/**
  * Fetch the list of approved registrant names from the backend. These names
  * come from the Location column in the source Excel and are
  * stored in the registrants table. Already-registered users are excluded.
+ * Also updates S.adminNames from the response.
  * @returns {Promise<string[]>} Alphabetically sorted array of available names.
  */
 async function apiGetRegistrants() {
   if (USE_DEMO) {
     await sleep(300); // simulate API latency
+    S.adminNames = ['Admin'];
+    updateContactAdminTexts();
     return DEMO_REGISTRANTS;
   }
   try {
     const res = await fetch('/api/registrants');
     if (!res.ok) return [];
     const data = await res.json();
+    if (Array.isArray(data.admin_names)) {
+      S.adminNames = data.admin_names;
+      updateContactAdminTexts();
+    }
     return data.names || [];
   } catch (_) { return []; }
 }
@@ -703,6 +769,7 @@ async function handleTap() {
     showAuthFailed();
     return;
   }
+  adminSessionActive = false;
   S.user = result.user;
   fillMainMenu(result.user);
   navigate('main-menu');
@@ -714,6 +781,8 @@ async function handleTap() {
  * counts down over 3 seconds before automatically returning to the idle screen.
  */
 function showAuthFailed() {
+  updateContactAdminTexts();
+  apiGetRegistrants();
   navigate('auth-failed');
   const bar = document.getElementById('auth-progress');
   bar.style.transition = 'none';
@@ -763,11 +832,15 @@ async function endSession(fromTimeout = false, fromSSE = false) {
  * @param {Object} [sseData] - Optional raw SSE payload with fast borrow stats.
  */
 function fillMainMenu(user, sseData) {
-  const first = user.name.split(' ')[0].toUpperCase();
-  document.getElementById('menu-name').textContent    = first;
-  document.getElementById('user-avatar').textContent  =
-    user.name.split(' ').map(n => n[0]).join('').toUpperCase();
-  document.getElementById('badge-name').textContent   = user.name;
+  const displayName = adminSessionActive ? 'ADMIN' : (user.name || 'ADMIN');
+  const first = displayName.split(' ')[0].toUpperCase();
+  document.getElementById('menu-name').textContent = first;
+  const words = displayName.trim().split(/\s+/);
+  document.getElementById('user-avatar').textContent =
+    words.length > 1
+      ? words.map(n => n[0]).join('').toUpperCase()
+      : displayName.slice(0, 2).toUpperCase();
+  document.getElementById('badge-name').textContent = displayName;
   const pill = document.getElementById('badge-role');
   pill.textContent = user.role === 'admin' ? 'Admin' : 'User';
   pill.className   = 'role-pill' + (user.role === 'admin' ? ' admin' : '');
@@ -1844,10 +1917,12 @@ function populateNameList(names) {
   list.innerHTML = '';
 
   if (names.length === 0) {
+    list.style.display = 'none';
     noResults.style.display = '';
-    noResults.textContent = 'No names available. Contact an admin for registration.';
+    noResults.textContent = formatContactAdminMessage('No names available.', 'for manual registration');
     return;
   }
+  list.style.display = '';
   noResults.style.display = 'none';
 
   names.forEach((name, i) => {
@@ -1934,7 +2009,7 @@ async function submitRegistrationName() {
     btn.disabled = false;
     showRegisterStep('register-step-error');
     document.getElementById('register-error-msg').textContent =
-      result.detail || result.message || 'Could not start registration.';
+      withAdminNamesInText(result.detail || result.message || 'Could not start registration.');
     scheduleAfterRegistration(3500);
   }
 }
@@ -2013,7 +2088,7 @@ function handleRegistrationFailed(data) {
   if (S.screen !== 'register') return;
   showRegisterStep('register-step-error');
   document.getElementById('register-error-msg').textContent =
-    data.reason || 'Registration failed. Please try again.';
+    withAdminNamesInText(data.reason || 'Registration failed. Please try again.');
   scheduleAfterRegistration(4000);
 }
 
@@ -2115,7 +2190,7 @@ async function adminStartSession(overlay = true) {
   if (USE_DEMO) {
     // Demo mode — no backend, use synthetic admin user
     adminSessionActive = true;
-    S.user = { id: 0, name: 'Admin', role: 'admin' };
+    S.user = { id: 0, name: 'ADMIN', role: 'admin' };
     fillMainMenu(S.user);
     return true;
   }
@@ -2129,9 +2204,10 @@ async function adminStartSession(overlay = true) {
       showToast(data.detail || 'Admin session failed', 'error');
       return false;
     }
-    // Backend created a real session — store user and update UI
+    // 5-tap admin session — display generic 'ADMIN' on the kiosk menu rather
+    // than whichever admin row happened to be first in SQLite.
     adminSessionActive = true;
-    S.user = data.user;
+    S.user = { ...data.user, name: 'ADMIN' };
     fillMainMenu(S.user);
     return true;
   } catch (_) {
@@ -3413,8 +3489,8 @@ function openChangeOwner(dev) {
 }
 
 /**
- * Fetch owner name choices (in-locker token, registered users, registrants)
- * for the change-owner step. Failure keeps free-text entry usable.
+ * Fetch owner name choices (registered users and registrants, excluding the
+ * in-locker token) for the change-owner step. Failure keeps free-text entry usable.
  * @returns {Promise<void>}
  */
 async function loadBindOwnerNames() {
@@ -3422,7 +3498,14 @@ async function loadBindOwnerNames() {
     const res = await fetch('/api/dashboard/owners');
     if (!res.ok) return;
     const data = await res.json();
-    bindOwnerNames = Array.isArray(data.names) ? data.names : [];
+    const token = typeof data.in_locker_token === 'string'
+      ? data.in_locker_token.trim().toLowerCase()
+      : 'locker';
+    const raw = Array.isArray(data.names) ? data.names : [];
+    bindOwnerNames = raw.filter(n => {
+      const low = String(n || '').trim().toLowerCase();
+      return low && low !== 'locker' && low !== 'in locker' && low !== 'available' && low !== token;
+    });
   } catch (_) {
     bindOwnerNames = [];
   }
@@ -3722,10 +3805,15 @@ document.getElementById('register-search').addEventListener('input', (e) => {
     item.style.display = match ? '' : 'none';
     if (match) visibleCount++;
   });
-  // Show "no results" hint when all items are filtered out
+  // Show "no results" hint and hide the blank list box when all items are filtered out
+  const list = document.getElementById('register-name-list');
   const noResults = document.getElementById('register-no-results');
+  if (list) list.style.display = visibleCount === 0 ? 'none' : '';
   noResults.style.display = visibleCount === 0 ? '' : 'none';
-  noResults.textContent = 'No matches found. Contact an admin for manual registration.';
+  noResults.textContent = formatContactAdminMessage(
+    items.length === 0 ? 'No names available.' : 'No matches found.',
+    'for manual registration'
+  );
   // Deselect if the selected name is now hidden
   if (selectedRegistrantName) {
     const selectedEl = document.querySelector('.name-item.selected');
@@ -3905,6 +3993,7 @@ function connectSSE() {
     clearAfterRegisterTimer();
     dismissSlotOverlay();
     const data = JSON.parse(e.data);
+    adminSessionActive = false;
     S.user = data.user;
     fillMainMenu(data.user, data);
     navigate('main-menu');

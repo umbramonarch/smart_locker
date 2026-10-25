@@ -458,6 +458,7 @@ class TestDashboardOwnerEditApi:
         names = resp.json()["names"]
         assert "Test User" in names
         assert "Bob Field" in names
+        assert in_locker_token() not in names
         assert "in_locker_token" in resp.json()
 
     def test_users_and_transactions_are_public(self, client):
@@ -551,10 +552,11 @@ class TestDashboardOwnerEditApi:
         assert "document.getElementById('owner-return-locker')" in src
         assert "returnLockerBtn.addEventListener('click'" in src
 
-        # The admin overlay badges cardless users and offers card binding.
+        # The admin overlay badges cardless users; card/tag binding happens only on the kiosk.
         assert "user-card-badge" in overlay
         assert "Pending Card" in overlay
-        assert "data-bind-user-name" in overlay
+        assert "data-bind-user-name" not in overlay
+        assert "data-bind-pm" not in overlay
 
 
 class TestDashboardSlotEditApi:

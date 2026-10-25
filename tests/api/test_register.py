@@ -63,13 +63,21 @@ class TestRegistrantEndpoints:
         assert "Alice" not in names
         assert "Bob" in names
 
-    def test_register_validates_against_registrants(self, client, db_session, mock_context):
-        """POST /api/register rejects names not in the registrants list."""
+    def test_register_validates_against_registrants(
+        self, client, db_session, mock_context, admin_user
+    ):
+        """POST /api/register rejects names not in the registrants list and includes active admin names."""
         # No registrants exist — any name should be rejected
         mock_context.pending_registration = None
+        reg_resp = client.get("/api/registrants")
+        assert reg_resp.status_code == 200
+        assert reg_resp.json()["admin_names"] == [admin_user.display_name]
+
         resp = client.post("/api/register", json={"name": "Unknown Person"})
         assert resp.status_code == 403
-        assert "approved list" in resp.json()["detail"].lower()
+        detail = resp.json()["detail"]
+        assert "approved list" in detail.lower()
+        assert admin_user.display_name in detail
 
     def test_register_accepts_approved_name(self, client, db_session, mock_context):
         """POST /api/register accepts a name that exists in the registrants list."""

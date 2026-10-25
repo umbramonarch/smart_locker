@@ -79,23 +79,25 @@ def _is_return_to_locker(name: str) -> bool:
 
 
 def owner_choices(session: Session) -> list[str]:
-    """Names for the dashboard owner dropdown.
+    """Names for the dashboard and kiosk admin owner dropdown.
 
-    In-locker token, then registered users, then registrant names.
+    Registered users, then registrant names. In-locker tokens (such as
+    ``Locker``) are excluded because the UI provides a dedicated
+    mark-available / return-to-locker action.
     Case-insensitive duplicates keep the first spelling.
 
     Args:
         session: Active database session.
 
     Returns:
-        Display names suitable for a ``<datalist>``.
+        Display names suitable for a ``<datalist>`` or owner picker.
     """
     names: list[str] = []
     seen: set[str] = set()
 
     def _add(raw: str | None) -> None:
         text = (raw or "").strip()
-        if not text:
+        if not text or _is_return_to_locker(text):
             return
         key = text.lower()
         if key in seen:
@@ -103,7 +105,6 @@ def owner_choices(session: Session) -> list[str]:
         seen.add(key)
         names.append(text)
 
-    _add(in_locker_token())
     for user in UserRepository.list_all(session):
         if user.is_active:
             _add(user.display_name)
