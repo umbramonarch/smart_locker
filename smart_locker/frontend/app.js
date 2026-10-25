@@ -832,15 +832,24 @@ async function endSession(fromTimeout = false, fromSSE = false) {
  * @param {Object} [sseData] - Optional raw SSE payload with fast borrow stats.
  */
 function fillMainMenu(user, sseData) {
-  const displayName = adminSessionActive ? 'ADMIN' : (user.name || 'ADMIN');
-  const first = displayName.split(' ')[0].toUpperCase();
-  document.getElementById('menu-name').textContent = first;
-  const words = displayName.trim().split(/\s+/);
-  document.getElementById('user-avatar').textContent =
-    words.length > 1
-      ? words.map(n => n[0]).join('').toUpperCase()
-      : displayName.slice(0, 2).toUpperCase();
-  document.getElementById('badge-name').textContent = displayName;
+  const displayName = (user && user.name) || 'ADMIN';
+  if (adminSessionActive) {
+    // 5-tap Admin session: the heading stays generic, but the badge names the
+    // backend admin whose account records this session's borrows and returns.
+    document.getElementById('menu-name').textContent = 'ADMIN';
+    document.getElementById('user-avatar').textContent = 'AD';
+    document.getElementById('badge-name').textContent =
+      displayName.toUpperCase() !== 'ADMIN' ? `ADMIN · as ${displayName}` : 'ADMIN';
+  } else {
+    document.getElementById('menu-name').textContent =
+      displayName.split(' ')[0].toUpperCase();
+    const words = displayName.trim().split(/\s+/);
+    document.getElementById('user-avatar').textContent =
+      words.length > 1
+        ? words.map(n => n[0]).join('').toUpperCase()
+        : displayName.slice(0, 2).toUpperCase();
+    document.getElementById('badge-name').textContent = displayName;
+  }
   const pill = document.getElementById('badge-role');
   pill.textContent = user.role === 'admin' ? 'Admin' : 'User';
   pill.className   = 'role-pill' + (user.role === 'admin' ? ' admin' : '');
@@ -2190,7 +2199,7 @@ async function adminStartSession(overlay = true) {
   if (USE_DEMO) {
     // Demo mode — no backend, use synthetic admin user
     adminSessionActive = true;
-    S.user = { id: 0, name: 'ADMIN', role: 'admin' };
+    S.user = { id: 0, name: 'Admin', role: 'admin' };
     fillMainMenu(S.user);
     return true;
   }
@@ -2204,10 +2213,10 @@ async function adminStartSession(overlay = true) {
       showToast(data.detail || 'Admin session failed', 'error');
       return false;
     }
-    // 5-tap admin session — display generic 'ADMIN' on the kiosk menu rather
-    // than whichever admin row happened to be first in SQLite.
+    // 5-tap admin session — keep the backend admin user (the account that owns
+    // this session's borrows/returns) so the badge can attribute them.
     adminSessionActive = true;
-    S.user = { ...data.user, name: 'ADMIN' };
+    S.user = data.user;
     fillMainMenu(S.user);
     return true;
   } catch (_) {
