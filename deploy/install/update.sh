@@ -351,8 +351,9 @@ find_usb_tree() {
 
 # Copy a zip file atomically to $LOCAL_ZIP via a root-owned temporary file in
 # $APP_DIR ($APP_DIR is root-owned and sticky, so the service account cannot
-# unlink or swap a root-owned temp file there, and rename(2) replaces any
-# planted symlink at $LOCAL_ZIP without following it).
+# unlink or swap a root-owned temp file there, and `mv -fT` calls rename(2) to
+# replace any planted symlink at $LOCAL_ZIP — even a symlink to a directory —
+# without following it).
 safe_copy_to_local_zip() {
   local src="$1" tmp
   mkdir -p "$APP_DIR"
@@ -363,7 +364,11 @@ safe_copy_to_local_zip() {
   fi
   chown -h root:root "$tmp" 2>/dev/null || true
   chmod 644 "$tmp" 2>/dev/null || true
-  mv -f "$tmp" "$LOCAL_ZIP"
+  [ -L "$LOCAL_ZIP" ] && rm -f "$LOCAL_ZIP"
+  if ! mv -fT "$tmp" "$LOCAL_ZIP"; then
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 # Probe unmounted /dev/sd[a-z][0-9] partitions read-only for smart_locker_update.zip.
@@ -830,21 +835,28 @@ if [ "${SMART_LOCKER_UPDATE_LIB:-}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
 
+mkdir -p "$APP_DIR/logs"
+CUR_VERSION="$( [ -f "$VERSION_FILE" ] && tr -d '[:space:]' < "$VERSION_FILE" || echo "0" )"
+[ -n "$CUR_VERSION" ] || CUR_VERSION="0"
+OLD_VERSION="$CUR_VERSION"
+
 if [ -L "$BACKUP_DIR" ]; then
-  echo "Refusing to run: $BACKUP_DIR is a symlink." >&2
+  log "Refusing to run: $BACKUP_DIR is a symlink."
+  write_status "failed" "Refusing to run: backups directory is a symlink."
   exit 2
 fi
-mkdir -p "$BACKUP_DIR" "$APP_DIR/logs"
+mkdir -p "$BACKUP_DIR"
 trap 'on_err $LINENO' ERR
 
 # ============================================================================
 # Preconditions & Discovery
 # ============================================================================
 STAMP="$(date '+%Y%m%d-%H%M%S')"
-[ -x "$PY" ] || { echo "venv python not found at $PY — run install.sh first." >&2; exit 2; }
-CUR_VERSION="$( [ -f "$VERSION_FILE" ] && tr -d '[:space:]' < "$VERSION_FILE" || echo "0" )"
-[ -n "$CUR_VERSION" ] || CUR_VERSION="0"
-OLD_VERSION="$CUR_VERSION"
+if [ ! -x "$PY" ]; then
+  log "venv python not found at $PY — run install.sh first."
+  write_status "failed" "venv python not found at $PY — run install.sh first."
+  exit 2
+fi
 
 log "=== Smart Locker update check (current version: $CUR_VERSION) ==="
 write_status "checking" "Searching for smart_locker_update.zip (USB, shared folder, local)."

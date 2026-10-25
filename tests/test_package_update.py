@@ -877,6 +877,7 @@ class TestUpdateShFunctions:
         env_lib = dict(os.environ)
         env_lib.update(
             {
+                "MSYS": "winsymlinks:sys",
                 "SMART_LOCKER_UPDATE_LIB": "1",
                 "SMART_LOCKER_DIR": _shell_path(REPO_ROOT, bash),
                 "SMART_LOCKER_PYTHON": _shell_path(Path(sys.executable), bash),
@@ -903,6 +904,7 @@ class TestUpdateShFunctions:
         run_env = dict(os.environ)
         run_env.update(
             {
+                "MSYS": "winsymlinks:sys",
                 "PATH": f"{stub_dir}:/usr/bin:/bin",
                 "BASH_ENV": _shell_path(bash_env, bash),
                 "PYTHONPATH": str(REPO_ROOT),
@@ -955,9 +957,12 @@ class TestUpdateShFunctions:
         assert list((app_dir / "backups").glob("*")) == []
 
         # Also verify safe_copy_to_local_zip atomically replaces any planted symlink at
-        # $LOCAL_ZIP and never touches a symlinked backups/ directory or its target mode.
+        # $LOCAL_ZIP (both symlink-to-file and symlink-to-directory) and never touches
+        # a symlinked backups/ directory or its target mode.
         victim = tmp_path / "victim.txt"
         victim.write_text("DO_NOT_OVERWRITE", encoding="utf-8")
+        victim_dir = tmp_path / "victim_dir"
+        victim_dir.mkdir()
         planted_backups_target = tmp_path / "planted_backups_target"
         planted_backups_target.mkdir()
         res_safe = subprocess.run(
@@ -972,9 +977,13 @@ class TestUpdateShFunctions:
                     f'source "{script_path}" && '
                     f'ln -sf "{_shell_path(victim, bash)}" "$LOCAL_ZIP" && '
                     f'safe_copy_to_local_zip "{_shell_path(zip_v120, bash)}" && '
+                    f'[ ! -L "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ] && '
+                    f'rm -f "$LOCAL_ZIP" && '
+                    f'ln -s "{_shell_path(victim_dir, bash)}" "$LOCAL_ZIP" && '
+                    f'safe_copy_to_local_zip "{_shell_path(zip_v120, bash)}" && '
+                    f'[ ! -L "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ] && '
                     f'after_mode="$(stat -c %a "{_shell_path(planted_backups_target, bash)}")" && '
-                    f'[ "$before_mode" = "$after_mode" ] && '
-                    f'[ ! -L "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ]'
+                    f'[ "$before_mode" = "$after_mode" ]'
                 ),
             ],
             env={
@@ -988,7 +997,24 @@ class TestUpdateShFunctions:
         )
         assert res_safe.returncode == 0, res_safe.stderr
         assert victim.read_text(encoding="utf-8") == "DO_NOT_OVERWRITE"
+        assert list(victim_dir.iterdir()) == []
         assert (app_dir / UPDATE_ZIP_NAME).is_file()
         assert list(app_dir.glob(".local-zip.*")) == []
         assert list(planted_backups_target.glob("*")) == []
         assert list(planted_backups_target.glob(".*")) == []
+
+        # And running update.sh while $BACKUP_DIR is still a symlink exits 2 and writes failed status
+        res_symlink_backups = subprocess.run(
+            [bash, script_path],
+            env=run_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert res_symlink_backups.returncode == 2
+        status_symlink_backups = json.loads(
+            (app_dir / "logs" / "update-status.json").read_text(encoding="utf-8")
+        )
+        assert status_symlink_backups["state"] == "failed"
+        assert "symlink" in status_symlink_backups["message"]
