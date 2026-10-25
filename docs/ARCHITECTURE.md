@@ -134,9 +134,11 @@ mypy --config-file mypy.ini smart_locker config scripts
 vulture smart_locker config scripts --min-confidence 100 --ignore-names sig,frame,observable
 deptry . --known-first-party smart_locker --known-first-party config --known-first-party scripts --ignore DEP002,DEP003,DEP004
 
-# 4. Repository & frontend cross-stack analyzer (layers, headers, DOM IDs, CSS vars, OpenAPI/SSE, OSK, LF)
+# 4. Repository & frontend cross-stack analyzer (layers, headers, DOM IDs, CSS vars,
+#    OpenAPI/SSE, OSK, LF & .env, version/tag parity, Markdown/ADR links, data-* actions,
+#    update-zip exclusions, appliance security invariants, AST duplicate-code detection)
 python -m scripts.lint_repo
 
-# 5. Full hardware-free test suite (772 tests)
+# 5. Full hardware-free test suite
 python -m pytest tests/ -v
 ```

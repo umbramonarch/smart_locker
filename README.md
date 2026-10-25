@@ -166,7 +166,7 @@ smart_locker/
 | Photo import | ✅ Done | By PM number (`update_device`) or by model (photo watcher) |
 | Web dashboard | ✅ Done | `/dashboard` — all endpoints public; 5-tap clock opens the overlay |
 | Frontend UI | ✅ Done | 6-screen kiosk UI + overlays + custom on-screen keyboard |
-| Unit tests | ✅ Done | 772 tests, hardware-free (unit, repository/service, API, fake-reader E2E, and AST/frontend static analysis suite) |
+| Unit tests | ✅ Done | 793 tests, hardware-free (unit, repository/service, API, fake-reader E2E, and AST/frontend static analysis suite) |
 | NFC device tags | ✅ Done | Same ACR1252U; `devices.tag_hmac`; two-step Return → Borrow flow |
 | Calibration alerts | ✅ Done | Due-soon badges (`SMART_LOCKER_CALIBRATION_WARN_DAYS`) + prominent borrow warning banners on due/overdue units |
 | Kiosk deployment | ✅ Done | Raspberry Pi appliance: systemd service, CIFS mount, Chromium kiosk, single-zip offline update (`deploy/`) |

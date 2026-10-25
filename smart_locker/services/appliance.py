@@ -88,6 +88,7 @@ _SKIP_EXTRACT_SUFFIXES = (
     ".key",
     ".pyc",
     ".pyo",
+    ".zip.tmp",
 )
 _BINARY_DEPLOY_SUFFIXES = (".whl", ".tar.gz", ".deb", ".gz", ".zip")
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?(SMART_LOCKER_[A-Z0-9_]+)\s*=(.*)$")

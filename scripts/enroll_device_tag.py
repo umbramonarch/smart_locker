@@ -20,51 +20,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config.logging_config import setup_logging
+from scripts.enroll_card import _mask_uid, _normalize_uid
 from smart_locker.auth.tap_router import bind_uid_to_device
 from smart_locker.database.engine import get_session, init_db
 from smart_locker.database.repositories import DeviceRepository
 from smart_locker.security.key_manager import key_manager
-
-
-def _mask_uid(uid: str) -> str:
-    """Return a display-safe masked form of a UID hex string.
-
-    Args:
-        uid: Raw UID hex string.
-
-    Returns:
-        Masked UID (e.g. "AA****DD"). UIDs of 4 chars or fewer are fully masked.
-    """
-    if len(uid) <= 4:
-        return "*" * len(uid)
-    return uid[:2] + "*" * (len(uid) - 4) + uid[-2:]
-
-
-def _normalize_uid(raw: str) -> str:
-    """Validate and normalise a UID supplied on the command line.
-
-    Args:
-        raw: UID string as typed by the operator (e.g. "AABBCCDD").
-
-    Returns:
-        Normalised, contiguous uppercase-hex UID.
-
-    Raises:
-        SystemExit: If the value is empty or not valid hexadecimal.
-    """
-    cleaned = "".join(raw.split()).upper()
-    if not cleaned:
-        print("ERROR: --uid is empty.")
-        raise SystemExit(2)
-    try:
-        bytes.fromhex(cleaned)
-    except ValueError:
-        print(
-            f"ERROR: --uid '{raw}' is not valid hex "
-            "(expected an even number of hex digits, e.g. AABBCCDD)."
-        )
-        raise SystemExit(2) from None
-    return cleaned
 
 
 def _bind(uid: str, pm_number: str, force: bool) -> None:

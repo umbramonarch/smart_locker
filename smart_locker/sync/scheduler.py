@@ -222,14 +222,7 @@ class _SourceFileHandler(FileSystemEventHandler):
         Returns:
             None.
         """
-        if event.is_directory:
-            return
-
-        changed_name = Path(event.src_path).name.lower()
-        if changed_name != self._source_name:
-            return
-
-        self._schedule_debounced_import()
+        self.on_modified(event)
 
     def _schedule_debounced_import(self) -> None:
         """Reset the debounce timer and schedule an import after the window.

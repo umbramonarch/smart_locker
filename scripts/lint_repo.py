@@ -5,7 +5,10 @@ Description: Zero-dependency repository static analyzer for Smart Locker.
              select() in API routes, validates file header blocks across Python
              and frontend files, checks HTML/JS DOM ID integrity, CSS custom
              property definitions, Frontend-to-OpenAPI route & SSE contracts,
-             kiosk touch-input OSK guards, and deploy LF/env-template parity.
+             kiosk touch-input OSK guards, deploy LF/env-template parity,
+             version/release-tag metadata parity, Markdown & ADR link integrity,
+             frontend data-* event-delegation parity, update-zip exclusion
+             parity, appliance security invariants, and AST duplicate-code detection.
 Project: smart_locker/scripts
 Notes: Usage: python -m scripts.lint_repo
        Also exercised directly by pytest in tests/test_architecture.py.
@@ -14,6 +17,7 @@ Notes: Usage: python -m scripts.lint_repo
 from __future__ import annotations
 
 import ast
+import collections
 import json
 import re
 import sys
@@ -100,7 +104,9 @@ def check_layer_boundaries(repo_root: Path = REPO_ROOT) -> list[str]:
     for layer, allowed in ALLOWED_LAYER_IMPORTS.items():
         layer_dir = pkg_root / layer
         if not layer_dir.is_dir():
-            errors.append(f"Missing expected package layer directory: smart_locker/{layer}")
+            errors.append(
+                f"Missing expected package layer directory: smart_locker/{layer}"
+            )
             continue
         for path in sorted(layer_dir.rglob("*.py")):
             imported = imported_smart_locker_layers(path, repo_root) & known_layers
@@ -109,7 +115,8 @@ def check_layer_boundaries(repo_root: Path = REPO_ROOT) -> list[str]:
             if disallowed:
                 errors.append(
                     f"{_rel(path, repo_root)} ({layer} layer) imports disallowed "
-                    f"layer(s): {sorted(disallowed)}"
+                    f"layer(s): {sorted(disallowed)} (allowed: {sorted(allowed)}; "
+                    "move shared helpers to a lower layer such as domain/ or database/)"
                 )
     return errors
 
@@ -129,7 +136,8 @@ def check_api_no_raw_select(repo_root: Path = REPO_ROOT) -> list[str]:
                     if alias.name == "select":
                         errors.append(
                             f"{_rel(path, repo_root)}:{node.lineno} imports "
-                            "sqlalchemy.select directly"
+                            "sqlalchemy.select directly (delegate queries to "
+                            "smart_locker/database/repositories.py instead)"
                         )
     return errors
 
@@ -143,10 +151,12 @@ def check_file_headers(repo_root: Path = REPO_ROOT) -> list[str]:
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*.py")):
-            head = "\n".join(
-                path.read_text(encoding="utf-8").splitlines()[:25]
-            )
-            if "File:" not in head or "Description:" not in head or "Project:" not in head:
+            head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:25])
+            if (
+                "File:" not in head
+                or "Description:" not in head
+                or "Project:" not in head
+            ):
                 errors.append(
                     f"{_rel(path, repo_root)}: missing File:/Description:/Project: header"
                 )
@@ -161,14 +171,14 @@ def check_file_headers(repo_root: Path = REPO_ROOT) -> list[str]:
     fe_dir = repo_root / "smart_locker" / "frontend"
     for ext in ("*.js", "*.css", "*.html"):
         for path in sorted(fe_dir.glob(ext)):
-            head = "\n".join(
-                path.read_text(encoding="utf-8").splitlines()[:25]
-            )
+            head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:25])
             has_standard = (
                 "File:" in head and "Description:" in head and "Project:" in head
             )
             has_jsdoc = (
-                "@fileoverview" in head and "@project" in head and "@description" in head
+                "@fileoverview" in head
+                and "@project" in head
+                and "@description" in head
             )
             if not (has_standard or has_jsdoc):
                 errors.append(
@@ -273,7 +283,9 @@ def check_frontend_css_variables(repo_root: Path = REPO_ROOT) -> list[str]:
     dash_defs = (
         set(def_re.findall((fe_dir / "dashboard.css").read_text(encoding="utf-8")))
         | set(def_re.findall((fe_dir / "dashboard.html").read_text(encoding="utf-8")))
-        | set(set_prop_re.findall((fe_dir / "dashboard.js").read_text(encoding="utf-8")))
+        | set(
+            set_prop_re.findall((fe_dir / "dashboard.js").read_text(encoding="utf-8"))
+        )
     )
     dash_uses = set(
         use_re.findall((fe_dir / "dashboard.css").read_text(encoding="utf-8"))
@@ -300,7 +312,9 @@ def check_frontend_api_and_sse_contracts(repo_root: Path = REPO_ROOT) -> list[st
     errors: list[str] = []
     openapi_path = repo_root / "docs" / "openapi.json"
     if not openapi_path.is_file():
-        return ["docs/openapi.json is missing"]
+        return [
+            "docs/openapi.json is missing (generate with 'python -m scripts.export_openapi')"
+        ]
 
     spec = json.loads(openapi_path.read_text(encoding="utf-8"))
     openapi_shapes = {_normalize_route_shape(p) for p in spec.get("paths", {})}
@@ -315,7 +329,8 @@ def check_frontend_api_and_sse_contracts(repo_root: Path = REPO_ROOT) -> list[st
             if shape not in openapi_shapes:
                 errors.append(
                     f"smart_locker/frontend/{js_name} references unknown API path "
-                    f"'{raw_url}' (not in docs/openapi.json)"
+                    f"'{raw_url}' (not in docs/openapi.json; run "
+                    "'python -m scripts.export_openapi' or fix the URL)"
                 )
 
     # Check SSE events broadcast by backend vs handled by app.js
@@ -397,6 +412,348 @@ def check_deploy_and_env_templates(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+def _discover_git_tags(repo_root: Path) -> set[str]:
+    """Collect git tag names from ``.git/refs/tags`` and ``.git/packed-refs``."""
+    tags: set[str] = set()
+    git_dir = repo_root / ".git"
+    if not git_dir.is_dir():
+        return tags
+    refs_tags = git_dir / "refs" / "tags"
+    if refs_tags.is_dir():
+        for p in refs_tags.rglob("*"):
+            if p.is_file():
+                tags.add(p.relative_to(refs_tags).as_posix())
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith(("#", "^")):
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].startswith("refs/tags/"):
+                tags.add(parts[1][len("refs/tags/") :])
+    return tags
+
+
+def check_version_and_release_metadata(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify release version consistency across __init__.py, OpenAPI, docs, and git tags.
+
+    Enforces:
+      1. ``smart_locker/__init__.py`` defines ``__version__ = "X.Y.Z"`` (strict SemVer).
+      2. ``docs/openapi.json`` ``info.version`` equals ``__version__``.
+      3. ``CHANGELOG.md`` top dated release heading ``## [X.Y.Z]`` equals ``__version__``.
+      4. ``README.md`` ``## Status`` references ``tagged `v{__version__}```.
+      5. All git tags match ``^v\\d+\\.\\d+\\.\\d+$`` (no ``-rc``/``-alpha`` tags that
+         invert GNU ``sort -V`` ordering in ``deploy/install/update.sh``), and the
+         highest tag equals ``v{__version__}``.
+    """
+    errors: list[str] = []
+    init_path = repo_root / "smart_locker" / "__init__.py"
+    if not init_path.is_file():
+        return ["smart_locker/__init__.py is missing"]
+
+    init_text = init_path.read_text(encoding="utf-8")
+    m_ver = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_text)
+    if not m_ver:
+        return [
+            "smart_locker/__init__.py is missing __version__ = 'X.Y.Z' "
+            "(define canonical release version in smart_locker/__init__.py)"
+        ]
+
+    version = m_ver.group(1)
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        errors.append(
+            f"smart_locker/__init__.py __version__={version!r} must match "
+            "'MAJOR.MINOR.PATCH' (e.g. '0.2.0')"
+        )
+        return errors
+
+    openapi_path = repo_root / "docs" / "openapi.json"
+    if openapi_path.is_file():
+        spec = json.loads(openapi_path.read_text(encoding="utf-8"))
+        openapi_ver = spec.get("info", {}).get("version")
+        if openapi_ver != version:
+            errors.append(
+                f"docs/openapi.json info.version={openapi_ver!r} does not match "
+                f"smart_locker.__version__={version!r} (run 'python -m scripts.export_openapi')"
+            )
+
+    changelog_path = repo_root / "CHANGELOG.md"
+    if changelog_path.is_file():
+        cl_text = changelog_path.read_text(encoding="utf-8")
+        rel_headers = re.findall(r"(?m)^## \[(\d+\.\d+\.\d+)\]", cl_text)
+        if not rel_headers:
+            errors.append(
+                "CHANGELOG.md has no '## [X.Y.Z]' release section headings"
+            )
+        elif rel_headers[0] != version:
+            errors.append(
+                f"CHANGELOG.md latest release heading [{rel_headers[0]}] does not match "
+                f"smart_locker.__version__={version!r}"
+            )
+
+    readme_path = repo_root / "README.md"
+    if readme_path.is_file():
+        readme_text = readme_path.read_text(encoding="utf-8")
+        if f"tagged `v{version}`" not in readme_text:
+            errors.append(
+                f"README.md Status section does not reference 'tagged `v{version}`' "
+                f"(update README.md to match smart_locker.__version__={version!r})"
+            )
+
+    tags = _discover_git_tags(repo_root)
+    if tags:
+        invalid_tags = sorted(t for t in tags if not re.fullmatch(r"v\d+\.\d+\.\d+", t))
+        if invalid_tags:
+            errors.append(
+                f"Git tags {invalid_tags} do not match 'vMAJOR.MINOR.PATCH' "
+                "(pre-release suffixes like -rc1 invert GNU sort -V in deploy/install/update.sh)"
+            )
+        valid_tags = [t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+        if valid_tags:
+            highest_tag = max(
+                valid_tags,
+                key=lambda t: tuple(int(part) for part in t[1:].split(".")),
+            )
+            if highest_tag != f"v{version}":
+                errors.append(
+                    f"Highest git tag {highest_tag!r} does not match "
+                    f"smart_locker.__version__='v{version}' "
+                    "(update smart_locker/__init__.py, CHANGELOG.md, README.md, and docs/openapi.json)"
+                )
+
+    return errors
+
+
+def check_internal_doc_and_adr_links(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify Markdown relative links and Python ADR citations resolve on disk."""
+    errors: list[str] = []
+    md_files: list[Path] = [
+        repo_root / name
+        for name in (
+            "README.md",
+            "AGENTS.md",
+            "GUIDE.md",
+            "PROJECT-NOTES.md",
+            "CHANGELOG.md",
+        )
+        if (repo_root / name).is_file()
+    ]
+    for sub in ("docs", "deploy"):
+        sub_dir = repo_root / sub
+        if sub_dir.is_dir():
+            md_files.extend(sorted(sub_dir.rglob("*.md")))
+
+    link_re = re.compile(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)]*)?\)")
+    for md in md_files:
+        text_no_code = re.sub(
+            r"```.*?```", "", md.read_text(encoding="utf-8"), flags=re.DOTALL
+        )
+        for target in link_re.findall(text_no_code):
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            resolved = (md.parent / target).resolve()
+            if not resolved.exists():
+                errors.append(
+                    f"{_rel(md, repo_root)} links to missing path '{target}'"
+                )
+
+    adr_dir = repo_root / "docs" / "adr"
+    adr_names = {p.name for p in adr_dir.glob("*.md")} if adr_dir.is_dir() else set()
+    adr_nums = {
+        p.name[:4]
+        for p in adr_dir.glob("[0-9][0-9][0-9][0-9]-*.md")
+        if adr_dir.is_dir()
+    }
+
+    for d in ("smart_locker", "config", "scripts", "tests"):
+        base = repo_root / d
+        if not base.is_dir():
+            continue
+        for py in sorted(base.rglob("*.py")):
+            if py.name in {"lint_repo.py", "test_architecture.py"}:
+                continue
+            txt = py.read_text(encoding="utf-8")
+            for adr_file in re.findall(r"docs/adr/([0-9]{4}-[a-zA-Z0-9_-]+\.md)", txt):
+                if adr_file not in adr_names:
+                    errors.append(
+                        f"{_rel(py, repo_root)} references missing ADR file "
+                        f"'docs/adr/{adr_file}'"
+                    )
+            for adr_num in re.findall(r"\bADR[- ]+([0-9]{4})\b", txt):
+                if adr_num not in adr_nums:
+                    errors.append(
+                        f"{_rel(py, repo_root)} references missing ADR {adr_num} "
+                        "(no matching docs/adr/NNNN-*.md file)"
+                    )
+
+    return errors
+
+
+def check_frontend_data_action_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify JS closest('[data-...]') delegation attributes are emitted in HTML/JS."""
+    errors: list[str] = []
+    fe_dir = repo_root / "smart_locker" / "frontend"
+    closest_re = re.compile(r"closest\([^\)]*\[(data-[a-zA-Z0-9_-]+)")
+
+    for js_name, html_name in (
+        ("app.js", "index.html"),
+        ("dashboard.js", "dashboard.html"),
+    ):
+        js_path = fe_dir / js_name
+        html_path = fe_dir / html_name
+        if not (js_path.is_file() and html_path.is_file()):
+            continue
+        js_text = js_path.read_text(encoding="utf-8")
+        combined = js_text + "\n" + html_path.read_text(encoding="utf-8")
+        for attr in sorted(set(closest_re.findall(js_text))):
+            if len(re.findall(re.escape(attr), combined)) < 2:
+                errors.append(
+                    f"smart_locker/frontend/{js_name} delegates on '[{attr}]' "
+                    f"but '{attr}' is never rendered in {js_name} or {html_name} "
+                    "(remove dead handler or render the attribute)"
+                )
+
+    return errors
+
+
+def check_update_zip_exclusion_parity(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify update-archive exclusion sets match across package_update, appliance, and update.sh."""
+    errors: list[str] = []
+    pkg_path = repo_root / "scripts" / "package_update.py"
+    app_path = repo_root / "smart_locker" / "services" / "appliance.py"
+    sh_path = repo_root / "deploy" / "install" / "update.sh"
+    if not (pkg_path.is_file() and app_path.is_file() and sh_path.is_file()):
+        return errors
+
+    def _extract_str_set(text: str, var_name: str) -> set[str]:
+        m = re.search(
+            rf"{re.escape(var_name)}(?:\s*:[^=]+)?\s*=\s*(?:frozenset\s*\(\s*)?[\{{\(]([^}}\)]+)[\}}\)]",
+            text,
+            re.DOTALL,
+        )
+        if not m:
+            return set()
+        found = set(re.findall(r'["\']([^"\']+)["\']', m.group(1)))
+        if "UPDATE_ZIP_NAME" in m.group(1):
+            found.add("smart_locker_update.zip")
+        return found
+
+    pkg_text = pkg_path.read_text(encoding="utf-8")
+    app_text = app_path.read_text(encoding="utf-8")
+    sh_text = sh_path.read_text(encoding="utf-8")
+
+    triples = (
+        ("dirs", "SKIP_DIR_NAMES", "_SKIP_EXTRACT_DIRS", "SKIP_DIRS"),
+        ("files", "SKIP_FILE_NAMES", "_SKIP_EXTRACT_FILES", "SKIP_FILES"),
+        ("suffixes", "SKIP_FILE_SUFFIXES", "_SKIP_EXTRACT_SUFFIXES", "SKIP_SUFFIXES"),
+    )
+    for label, pkg_var, app_var, sh_var in triples:
+        pkg_set = _extract_str_set(pkg_text, pkg_var)
+        app_set = _extract_str_set(app_text, app_var)
+        sh_set = _extract_str_set(sh_text, sh_var)
+        if not (pkg_set and app_set and sh_set):
+            errors.append(
+                f"Failed to parse update-zip exclusion {label} sets across "
+                "scripts/package_update.py, smart_locker/services/appliance.py, "
+                "and deploy/install/update.sh"
+            )
+            continue
+        if pkg_set != app_set or app_set != sh_set:
+            errors.append(
+                f"Update-zip {label} exclusion sets drifted across "
+                f"package_update.py ({sorted(pkg_set)}), "
+                f"appliance.py ({sorted(app_set)}), and "
+                f"update.sh ({sorted(sh_set)}) — keep all three synchronized"
+            )
+
+    return errors
+
+
+def check_appliance_security_invariants(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Enforce appliance security and CIFS invariants from AGENTS.md and PROJECT-NOTES.md."""
+    errors: list[str] = []
+    pkg_dir = repo_root / "smart_locker"
+    if pkg_dir.is_dir():
+        for py in sorted(pkg_dir.rglob("*.py")):
+            txt = py.read_text(encoding="utf-8")
+            if "PollingObserver" in txt:
+                errors.append(
+                    f"{_rel(py, repo_root)} references watchdog PollingObserver "
+                    "(use timer polling in smart_locker/sync/scheduler.py for CIFS paths)"
+                )
+
+    deploy_dir = repo_root / "deploy"
+    if deploy_dir.is_dir():
+        for path in sorted(deploy_dir.rglob("*")):
+            if not path.is_file() or path.suffix in {".whl", ".deb", ".gz", ".zip"}:
+                continue
+            txt = path.read_text(encoding="utf-8", errors="replace")
+            if re.search(
+                r"(?m)^\s*(?:export\s+)?SMART_LOCKER_FAKE_READER\s*=\s*(?:1|true|yes)\b",
+                txt,
+                re.IGNORECASE,
+            ):
+                errors.append(
+                    f"{_rel(path, repo_root)} enables SMART_LOCKER_FAKE_READER in "
+                    "deploy/ (never enable fake reader in production configs)"
+                )
+            if path.suffix == ".sh":
+                if re.search(
+                    r"(?m)^\s*(?:source|\.)\s+[^\n#]*\.env\b",
+                    txt,
+                ):
+                    errors.append(
+                        f"{_rel(path, repo_root)} sources .env as shell code "
+                        "(parse KEY=VALUE lines safely instead of sourcing .env)"
+                    )
+
+    return errors
+
+
+def check_duplicate_code(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Detect duplicate AST function bodies (>= 5 statements) across smart_locker, config, and scripts."""
+    errors: list[str] = []
+    by_signature: dict[str, list[tuple[str, int, str]]] = collections.defaultdict(list)
+
+    for d in ("smart_locker", "config", "scripts"):
+        base = repo_root / d
+        if not base.is_dir():
+            continue
+        for py in sorted(base.rglob("*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    body = node.body
+                    if (
+                        body
+                        and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant)
+                        and isinstance(body[0].value.value, str)
+                    ):
+                        body = body[1:]
+                    if len(body) >= 5:
+                        sig = ast.dump(
+                            ast.Module(body=body, type_ignores=[]),
+                            include_attributes=False,
+                        )
+                        by_signature[sig].append(
+                            (_rel(py, repo_root), node.lineno, node.name)
+                        )
+
+    for locations in by_signature.values():
+        if len(locations) > 1:
+            formatted = ", ".join(
+                f"{rel}:{line} ({func})" for rel, line, func in sorted(locations)
+            )
+            errors.append(
+                f"Duplicate function implementation detected across: {formatted} "
+                "(extract a shared helper to eliminate copy-paste code)"
+            )
+
+    return sorted(errors)
+
+
 def run_all_checks(repo_root: Path = REPO_ROOT) -> list[str]:
     """Run all repository static analysis checks and return any error messages."""
     return [
@@ -408,6 +765,12 @@ def run_all_checks(repo_root: Path = REPO_ROOT) -> list[str]:
         *check_frontend_api_and_sse_contracts(repo_root),
         *check_kiosk_inputs_suppress_native_osk(repo_root),
         *check_deploy_and_env_templates(repo_root),
+        *check_version_and_release_metadata(repo_root),
+        *check_internal_doc_and_adr_links(repo_root),
+        *check_frontend_data_action_parity(repo_root),
+        *check_update_zip_exclusion_parity(repo_root),
+        *check_appliance_security_invariants(repo_root),
+        *check_duplicate_code(repo_root),
     ]
 
 
@@ -421,7 +784,9 @@ def main() -> int:
         return 1
     print(
         "Repository static analysis passed "
-        "(layers, SQL boundaries, headers, DOM IDs, CSS vars, OpenAPI/SSE, OSK, deploy LF & .env)."
+        "(layers, SQL boundaries, headers, DOM IDs, CSS vars, OpenAPI/SSE, OSK, "
+        "deploy LF & .env, version/tags, doc/ADR links, data-* actions, zip exclusions, "
+        "security invariants, duplicate code)."
     )
     return 0
 

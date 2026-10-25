@@ -20,8 +20,8 @@ python -m smart_locker.app                        # Start Kiosk (http://localhos
 
 ruff check .                                      # Ruff lint, security (S), bugbear (B), refurb (FURB), unused imports
 mypy --config-file mypy.ini smart_locker config scripts  # Strict static type check across all production/script modules
-python -m scripts.lint_repo                       # 8-layer boundaries, headers, DOM IDs, CSS vars, OpenAPI/SSE, LF, .env parity
-python -m pytest tests/ -v                        # 772+ hardware-free unit, API, architecture, and E2E tests
+python -m scripts.lint_repo                       # 8-layer boundaries, headers, DOM IDs, CSS vars, OpenAPI/SSE, LF, .env/version/link/DRY checks
+python -m pytest tests/ -v                        # 793 hardware-free unit, API, architecture, and E2E tests
 ```
 
 ## Hardware & Appliance Safety Rules

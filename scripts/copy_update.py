@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import TextIO
 
 from scripts.package_update import (
-    UPDATE_ZIP_NAME,
     build_update_zip,
+    list_removable_drives,
+    resolve_update_dest,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -241,29 +242,6 @@ def usb_payload_dir(dest: Path) -> Path:
     return dest / PAYLOAD_DIRNAME
 
 
-def list_removable_drives() -> list[Path]:
-    """Return Windows removable drive roots (empty on other platforms).
-
-    Returns:
-        Paths such as ``D:\\``.
-    """
-    if sys.platform != "win32":
-        return []
-    import ctypes
-
-    drives: list[Path] = []
-    bitmask = ctypes.windll.kernel32.GetLogicalDrives()
-    for index in range(26):
-        if not bitmask & (1 << index):
-            continue
-        letter = f"{chr(ord('A') + index)}:\\"
-        drive_type = ctypes.windll.kernel32.GetDriveTypeW(letter)
-        # DRIVE_REMOVABLE = 2
-        if drive_type == 2:
-            drives.append(Path(letter))
-    return drives
-
-
 def resolve_usb_dest(dest_arg: str | None) -> Path | None:
     """Pick a USB destination from ``--dest`` or a single removable drive.
 
@@ -300,22 +278,9 @@ def _resolve_zip_dest(dest_arg: str | None) -> Path | None:
     Returns:
         Destination ``.zip`` path, or None if repo-only.
     """
-    if dest_arg:
-        dest = Path(dest_arg).expanduser()
-        if dest.suffix.lower() == ".zip":
-            return dest
-        return dest / UPDATE_ZIP_NAME
-    drives = list_removable_drives()
-    if len(drives) == 1:
-        return drives[0] / UPDATE_ZIP_NAME
-    if len(drives) > 1:
-        letters = ", ".join(str(path) for path in drives)
-        print(
-            f"Several removable drives: {letters}. Pass --dest D:\\",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
-    return None
+    return resolve_update_dest(
+        dest_arg, drives=None if dest_arg else list_removable_drives()
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
