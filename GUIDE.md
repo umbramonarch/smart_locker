@@ -267,7 +267,7 @@ used — this trips people up because most of them are only ever invoked *indire
 | `systemd/smart-locker.service` | Defines the backend as a systemd service (auto-restart, boot-start) | Installed by `install.sh`; started manually the first time — Section 5 |
 | `install/sudoers-smart-locker` | Grants the app account passwordless sudo for *only* restarting its own service, running updates, `systemctl poweroff`, and `/usr/bin/date -u -s @[0-9]*` (browser clock sync) | Installed by `apply-sudoers.sh`; powers **Software Update**, **Shut down**, and automatic offline clock sync — Section 9 |
 | `install/apply-sudoers.sh` | Renders the sudoers template to `/etc/sudoers.d/smart-locker` after `visudo -cf` | Called by `install.sh` and `update.sh`; SSH once on an existing Pi if Shut down or clock sync lacks the rule |
-| `install/update.sh` | Applies gitignored locker-updates/ from USB (backup + health-check + auto-rollback) | Runs later, whenever you ship an update — Section 9 |
+| `install/update.sh` | Applies `smart_locker_update.zip` (or legacy `locker-updates/`) from USB or `/mnt/locker` (backup + `.env` merge + DB migrate + health-check + auto-rollback) | Runs later, whenever you ship an update — Section 9 |
 | `kiosk/start-kiosk.sh` | Launches Chromium fullscreen once the backend is up | Installed by `install.sh`; runs automatically at every graphical login — Section 5 |
 | `kiosk/smart-locker-kiosk.desktop` | The autostart entry that triggers `start-kiosk.sh` | Installed by `install.sh` into the app user's autostart folder |
 | `mount/fstab.snippet` | The `/etc/fstab` line template for the CIFS mount | You copy/edit it by hand — Section 6 (done **last**) |
@@ -301,9 +301,10 @@ your local copy of the project, which you then carry over via the USB stick.
 
 **`install/update.sh`** is what actually runs, weeks or months later, when you ship a new
 version. You never run this by hand during initial setup — it's what the admin panel's
-**Software Update** button calls (via the sudoers rule from `install.sh`). On Windows run
-`python -m scripts.copy_update --dest D:\\`, plug the stick into the Pi, and tap the
-button. That is the only software-update path.
+**Software Update** button calls (via the sudoers rule from `install.sh`). On your laptop run
+`python -m scripts.package_update --dest D:\\` (or copy `smart_locker_update.zip` to the
+`/mnt/locker` shared folder), plug the stick into the Pi if using USB, and tap the
+button.
 
 **Why is `PI-VALIDATION-CHECKLIST.md` a separate file instead of being folded into this
 guide?** Two reasons: (1) it's a different *kind* of document — a fill-in-the-blanks
@@ -863,8 +864,9 @@ Pi on the LAN can use them — the lock is **physical access**, not a password.
      comes from Excel). Existing rows can bind / unbind / change slot. The list shows
      **name + PM** (and slot).
    - **Export to Excel** — download a snapshot of devices / transactions / users.
-   - **Software Update** — plug in the USB stick (`locker-updates/` from
-     `python -m scripts.copy_update`), then apply. Full-screen overlay, then the kiosk
+   - **Software Update** — plug in the USB stick (`smart_locker_update.zip` from
+     `python -m scripts.package_update`, or drop `smart_locker_update.zip` in `/mnt/locker`),
+     then apply. Full-screen overlay, then the kiosk
      reloads. Do not copy onto `/home/locker/smart_locker` in the file manager.
    - **Stop system** — close Chromium, then stop the `smart-locker` service. An
      explicit `systemctl stop` stays stopped under `Restart=always`; the Pi stays
@@ -1121,42 +1123,51 @@ The Pi lives in the locker, far from you, so it is built to heal itself:
 
 ### Updating the software (no internet)
 
-There is one update path: on Windows run `python -m scripts.copy_update`, plug the USB
-stick into the Pi, and tap hidden-admin **Software Update**. Do not copy onto the live
+On your laptop run `python -m scripts.package_update` (or `python -m scripts.copy_update`)
+to build `smart_locker_update.zip`, copy it onto a USB stick or the `/mnt/locker` shared
+folder, and tap hidden-admin **Software Update**. Do not copy onto the live
 `/home/locker/smart_locker` folder in the file manager. Do not `git reset` on the
 appliance — that is not a full update.
 
-**1. On Windows**
+**1. On your laptop (Windows / macOS / Linux)**
 
 From your git checkout:
 
 ```bash
-python -m scripts.copy_update --dest D:\\
+python -m scripts.package_update
+python -m scripts.package_update --dest D:\\
 ```
 
-Omit `--dest` if exactly one removable drive is plugged in. That writes gitignored
-`locker-updates/` in the checkout (needed files only — not `.env`, `venv/`, databases,
-`logs/`, or `backups/`) and copies the same folder onto the stick as `D:\locker-updates`.
+Omit `--dest` if you want `smart_locker_update.zip` in the project root (or if exactly one
+removable USB drive is plugged in on Windows). That packages `smart_locker/`, `config/`,
+`scripts/`, `deploy/`, `requirements.txt`, `.env.example`, and documentation into
+`smart_locker_update.zip` (strictly excluding `.env`, `*.db*`, `venv/`, `logs/`, `backups/`,
+and `smart_locker/frontend/images/*`, with all `deploy/**/*.sh` scripts normalized to Unix
+`LF` line endings).
 
-If `requirements.txt` has packages with no matching file in `deploy/wheelhouse`, the
-command **warns** with those package names and still copies. Rebuild the wheelhouse only
-when you see that warning:
+If `requirements.txt` added new Python packages, pass `--with-deps` after rebuilding the
+offline wheelhouse:
 
 ```bash
 deploy/install/build-wheelhouse.sh
-python -m scripts.copy_update --dest D:\\
+python -m scripts.package_update --with-deps --dest D:\\
 ```
 
 **2. Apply on the Pi**
 
-Plug the stick in. Hidden admin (idle clock 5×) → **Software Update**. `update.sh`
-looks for `locker-updates/` on USB (`/media/*/*`), copies it to
-`/home/locker/smart_locker/locker-updates` (so you can unplug), then stop / backup /
-rsync-preserve / pip from the existing Pi wheelhouse / migrate / health / rollback.
-CIFS is Excel and photos only — not a software-update drop.
+Plug the USB stick in (or drop `smart_locker_update.zip` in the `/mnt/locker` shared folder).
+Hidden admin (idle clock 5×) → **Software Update**. `update.sh` searches for
+`smart_locker_update.zip` (or legacy `locker-updates/`) in order:
+1. Mounted USB drives (`/media/*/*`, `/mnt/usb*`)
+2. Unmounted USB partitions (`/dev/sd[a-z][0-9]`, mounted read-only)
+3. The mounted SMB/CIFS shared folder (`/mnt/locker/smart_locker_update.zip` or the directory containing `SMART_LOCKER_SOURCE_EXCEL_PATH`)
+4. Local `$APP_DIR/smart_locker_update.zip`
 
-If pip cannot install from the wheelhouse, the update **rolls back**. The overlay does
-not refuse solely because wheels were missing; the Windows script already warned.
+It then unpacks the archive into a clean staging directory, backs up code + DB, syncs
+updated code into `$APP_DIR`, safely appends any newly introduced `SMART_LOCKER_*` keys
+from `.env.example` into `.env` (never overwriting existing settings), runs
+`python -m scripts.migrate_db`, restarts `smart-locker.service`, verifies `/api/health`,
+and auto-rolls back on failure.
 
 **First apply of this `update.sh`:** copy only `deploy/install/update.sh` onto the Pi
 (keep LF — do not open it in Notepad), then SSH:

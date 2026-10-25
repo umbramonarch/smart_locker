@@ -354,7 +354,7 @@ if [ ! -L "$AUTOSTART_DIR" ] && [ ! -L "$AUTOSTART_DIR/$KIOSK_DESKTOP" ]; then
     "$AUTOSTART_DIR/$KIOSK_DESKTOP"
   sudo -u "$APP_USER" chmod 644 "$AUTOSTART_DIR/$KIOSK_DESKTOP"
 else
-  echo "    WARNING: $AUTOSTART_DIR/$KIOSK_DESKTOP is a symlink — refusing to write through it." >&2
+  echo "    WARNING: $AUTOSTART_DIR or $KIOSK_DESKTOP is a symlink — skipping kiosk autostart write" >&2
 fi
 
 # --- 6b. Suppress the GNOME keyring in the kiosk session ---
