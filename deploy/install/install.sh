@@ -354,7 +354,7 @@ if [ ! -L "$AUTOSTART_DIR" ] && [ ! -L "$AUTOSTART_DIR/$KIOSK_DESKTOP" ]; then
     "$AUTOSTART_DIR/$KIOSK_DESKTOP"
   sudo -u "$APP_USER" chmod 644 "$AUTOSTART_DIR/$KIOSK_DESKTOP"
 else
-  echo "    WARNING: $AUTOSTART_DIR/$KIOSK_DESKTOP is a symlink — refusing to write through it." >&2
+  echo "    WARNING: $AUTOSTART_DIR or $KIOSK_DESKTOP is a symlink — skipping kiosk autostart write" >&2
 fi
 
 # --- 6b. Suppress the GNOME keyring in the kiosk session ---
@@ -412,7 +412,7 @@ if [ -f "$APP_DIR/.env" ]; then
   chown root:"$APP_GROUP" "$APP_DIR/.env"
   chmod 640 "$APP_DIR/.env"
 fi
-for f in "$APP_DIR/smart_locker.db" "$APP_DIR/smart_locker.db-wal" "$APP_DIR/smart_locker.db-shm" "$APP_DIR/last_sync.json"; do
+for f in "$APP_DIR/smart_locker.db" "$APP_DIR/smart_locker.db-wal" "$APP_DIR/smart_locker.db-shm" "$APP_DIR/last_sync.json" "$APP_DIR/pending_cleared_pms.json"; do
   if [ -e "$f" ]; then
     chown "$APP_USER:$APP_GROUP" "$f"
   fi

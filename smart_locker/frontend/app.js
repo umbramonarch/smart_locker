@@ -2301,6 +2301,8 @@ async function adminExportExcel() {
 /** @type {number} Bumped to cancel in-flight update / health polling. */
 let updatePollGen = 0;
 
+/** Terminal states when an update finished cleanly and the kiosk should reload. */
+const UPDATE_SUCCESS_STATES = ['success', 'succeeded'];
 /** Terminal states that never stop the service (refuse / nothing to apply). */
 const UPDATE_DISMISS_STATES = ['up_to_date', 'idle', 'failed'];
 /** Terminal states after a swap that failed and rolled back — show, don't reload. */
@@ -2430,7 +2432,7 @@ function dismissUpdateOverlay() {
  */
 async function adminUpdate() {
   if (S.updating) return;
-  if (!confirm('Apply a software update now? Plug in the USB stick with locker-updates/ first. The kiosk will show an update screen and restart briefly; a failed update rolls back automatically.')) {
+  if (!confirm('Apply a software update now? Place smart_locker_update.zip on a USB stick or the locker shared folder first. The kiosk will show an update screen and restart briefly; a failed update rolls back automatically.')) {
     return;
   }
 
@@ -2504,11 +2506,11 @@ async function pollUpdateStatus(launchedAt, gen) {
     const fresh = isFreshUpdateStatus(data, launchedAt);
     if (!fresh && (UPDATE_DISMISS_STATES.includes(state)
         || UPDATE_ROLLBACK_STATES.includes(state)
-        || state === 'success')) {
+        || UPDATE_SUCCESS_STATES.includes(state))) {
       continue; // leftover status file from a previous run
     }
 
-    if (state === 'success') {
+    if (UPDATE_SUCCESS_STATES.includes(state)) {
       setUpdateStatusLine('Restarting…', version);
       await sleep(400);
       if (gen !== updatePollGen) return;
@@ -2556,7 +2558,7 @@ async function pollHealthAfterUpdate(gen) {
         enterUpdateTerminal(message, { failed: true, title: 'Update failed' });
         return;
       }
-      if (state === 'success' && data.status === 'ok') {
+      if (UPDATE_SUCCESS_STATES.includes(state) && data.status === 'ok') {
         setUpdateStatusLine('Restarting…', version);
         await sleep(400);
         if (gen !== updatePollGen) return;

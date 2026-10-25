@@ -36,5 +36,7 @@ deploy/system-packages/*.deb
 smart_locker/frontend/images/*
 !smart_locker/frontend/images/hero_bg.jpg
 
-# Operator-built unpacked update tree (python -m scripts.copy_update)
+# Operator-built update package / unpacked update tree (python -m scripts.package_update)
+smart_locker_update.zip
 locker-updates/
+.update-staging/

@@ -15,7 +15,7 @@ locker file-share (CIFS) mount, and an offline Python install.
 | `install/install.sh` | One-shot, idempotent provisioner. Run as root from the repo: `sudo bash deploy/install/install.sh` (`bash <script>` is intentional — exFAT copies strip the +x bit, see `../GUIDE.md` 3c). |
 | `install/sudoers-smart-locker` | Sudoers template: restart own service, launch `update.sh`, `systemctl poweroff`, `/usr/bin/date -u -s @[0-9]*` (browser clock sync). |
 | `install/apply-sudoers.sh` | Renders the template to `/etc/sudoers.d/smart-locker` after `visudo -cf`. |
-| `install/update.sh` | Applies gitignored `locker-updates/` from USB into `$APP_DIR/locker-updates` (backup, swap, health, rollback). |
+| `install/update.sh` | Applies `smart_locker_update.zip` (or legacy `locker-updates/`) from USB, the `/mnt/locker` shared folder, or `$APP_DIR` (extract, backup, code sync, `.env` merge, DB migration, health check, rollback). |
 | `install/build-wheelhouse.sh` | Builds the **complete** offline kit in one run: downloads all Python wheels for offline install **and** auto-fetches the `python3-pyscard` `.deb` into `deploy/system-packages/`. Works from an aarch64 host directly, OR from any other machine (e.g. Windows/x86_64) via pip's cross-platform `--platform`/`--python-version`/`--abi` flags — no aarch64 hardware needed to build it. Targets Python 3.13 / cp313 (trixie). |
 | `wheelhouse/` | Where those wheels are staged (the `.whl` files are gitignored). |
 | `system-packages/` | Holds the `python3-pyscard` `.deb` — `pyscard` has no prebuilt Linux aarch64 wheel on PyPI, so it's installed via `dpkg`/`apt` instead of pip. See `system-packages/README.md`. |
@@ -56,7 +56,12 @@ refreshes the same overrides as the service account from the next update onward.
 `.env` (repo root) points `SMART_LOCKER_SOURCE_EXCEL_PATH` at `/mnt/locker/...`, so the
 device list is **imported from** the share. The SQLite database stays on the Pi's **local**
 disk — never on the CIFS share (WAL mode is unreliable there). Admin **Download Excel**
-generates a snapshot in memory when requested.
+generates a snapshot in memory when requested. `smart_locker_update.zip` may also be staged
+on `/mnt/locker` or in the `SMART_LOCKER_SOURCE_EXCEL_PATH` folder (or on a USB drive) for
+**Software Update**; because the zip is unsigned and `update.sh` runs as root when an admin
+applies an update, write access to **both** `SHARE_DIR` (`/mnt/locker`) and the directory
+holding `SMART_LOCKER_SOURCE_EXCEL_PATH` is part of the appliance trust boundary (see
+`../docs/adr/0007-offline-pi-wheelhouse.md`).
 
 ## First-build command sequence
 

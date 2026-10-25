@@ -5,7 +5,7 @@
 - `smart_locker/`: Core Python package (`app.py` entry point, `api/` FastAPI routes and SSE stream, `auth/` session and tap routing, `nfc/` pyscard reader and fake reader harness, `security/` AES-256-GCM and HMAC-SHA256, `database/` SQLAlchemy models and repositories, `services/` domain logic and calibration warnings, `sync/` Excel source import, location write-back, on-demand export, and photo watcher).
 - `smart_locker/frontend/`: Vanilla HTML/CSS/JS for the touch kiosk (`index.html`, `app.js`, `keyboard.js`, `style.css`), network dashboard (`dashboard.*`), and device images (`images/`).
 - `config/`: Central settings (`settings.py`) and rotating file/console logger setup (`logging_config.py`).
-- `scripts/`: CLI utilities (`bootstrap_dev.py`, `generate_key.py`, `init_db.py`, `migrate_db.py`, `enroll_card.py`, `enroll_device_tag.py`, `import_devices.py`, `update_device.py`, `sync_source.py`, `seed_fake_nfc.py`, `export_openapi.py`, `copy_update.py`).
+- `scripts/`: CLI utilities (`bootstrap_dev.py`, `generate_key.py`, `init_db.py`, `migrate_db.py`, `enroll_card.py`, `enroll_device_tag.py`, `import_devices.py`, `update_device.py`, `sync_source.py`, `seed_fake_nfc.py`, `export_openapi.py`, `package_update.py`, `copy_update.py`).
 - `deploy/`: Raspberry Pi 4 appliance provisioning (`install/`, `systemd/`, `kiosk/`, `mount/`, `wheelhouse/`, `system-packages/`).
 - `tests/`: Hardware-free pytest suite (`tests/`, `tests/api/`, `tests/e2e/`).
 - `docs/`: Architecture Decision Records (`docs/adr/`), implementation plans (`docs/plans/`), and exported OpenAPI 3.1 schema (`docs/openapi.json`).
@@ -21,7 +21,7 @@
 - `ruff check .`: Run Ruff linter and complexity checks (`ruff.toml`).
 - `python -m pytest tests/ -v`: Run the full hardware-free test suite (`pytest.ini`, `.coveragerc`, CI runs in `.github/workflows/ci.yml`).
 - `python -m scripts.export_openapi`: Regenerate `docs/openapi.json` from the FastAPI application.
-- `python -m scripts.copy_update --dest D:\`: Build `locker-updates/` for offline USB deployment to the Raspberry Pi.
+- `python -m scripts.package_update --dest D:\` (or `python -m scripts.copy_update --dest D:\`): Build `smart_locker_update.zip` for USB or shared-folder deployment to the Raspberry Pi.
 
 ## Coding Style & Naming Conventions
 

@@ -117,7 +117,8 @@ smart_locker/
 │   ├── update_device.py         # Update device fields / match photos by PM number
 │   ├── sync_source.py           # Manually trigger source Excel import
 │   ├── export_openapi.py        # Export FastAPI OpenAPI schema to docs/openapi.json
-│   └── copy_update.py           # Fill locker-updates/ and copy onto a USB stick
+│   ├── package_update.py        # Build smart_locker_update.zip and copy onto a USB stick or share
+│   └── copy_update.py           # Compatible alias for package_update.py (plus --legacy-tree)
 ├── tests/                       # hardware-free pytest suite
 ├── docs/adr/                    # architecture decision records
 ├── docs/plans/                  # implementation plans

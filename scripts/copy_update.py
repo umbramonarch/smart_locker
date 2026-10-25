@@ -1,16 +1,16 @@
 """
 File: copy_update.py
-Description: Package needed repo files into gitignored locker-updates/ and
-             copy that folder onto a USB stick for Pi Software Update.
+Description: Backward-compatible alias for scripts/package_update.py that builds
+             smart_locker_update.zip (or a legacy locker-updates/ folder with
+             --legacy-tree) and optionally copies it to a USB stick or folder.
 Project: smart_locker/scripts
 Notes: Usage:
          python -m scripts.copy_update
          python -m scripts.copy_update --dest D:\\
-       Always writes <repo>/locker-updates/. --dest is a drive or folder;
-       the payload lands at <dest>/locker-updates. On Windows, a single
-       removable drive is used when --dest is omitted. Warns about
-       requirements.txt packages that have no matching wheel in
-       deploy/wheelhouse (does not abort). Unpacked tree only — not an archive.
+         python -m scripts.copy_update --legacy-tree --dest D:\\
+       Default builds <repo>/smart_locker_update.zip and copies it to --dest
+       (or a single removable drive on Windows). Legacy helper functions are
+       retained for backward compatibility.
 """
 
 from __future__ import annotations
@@ -23,6 +23,11 @@ import sys
 from pathlib import Path
 from typing import TextIO
 
+from scripts.package_update import (
+    UPDATE_ZIP_NAME,
+    build_update_zip,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PAYLOAD_DIRNAME = "locker-updates"
 
@@ -30,6 +35,7 @@ PAYLOAD_DIRNAME = "locker-updates"
 PAYLOAD_DIRS = ("smart_locker", "config", "scripts", "deploy")
 PAYLOAD_FILES = (
     "requirements.txt",
+    ".env.example",
     "VERSION",
     ".python-version",
     "GUIDE.md",
@@ -285,31 +291,84 @@ def resolve_usb_dest(dest_arg: str | None) -> Path | None:
     return None
 
 
+def _resolve_zip_dest(dest_arg: str | None) -> Path | None:
+    """Resolve the destination ``.zip`` path using this module's drive helper.
+
+    Args:
+        dest_arg: ``--dest`` value, or None to auto-detect a single removable drive.
+
+    Returns:
+        Destination ``.zip`` path, or None if repo-only.
+    """
+    if dest_arg:
+        dest = Path(dest_arg).expanduser()
+        if dest.suffix.lower() == ".zip":
+            return dest
+        return dest / UPDATE_ZIP_NAME
+    drives = list_removable_drives()
+    if len(drives) == 1:
+        return drives[0] / UPDATE_ZIP_NAME
+    if len(drives) > 1:
+        letters = ", ".join(str(path) for path in drives)
+        print(
+            f"Several removable drives: {letters}. Pass --dest D:\\",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Fill locker-updates/ and optionally copy it onto a USB stick.
+    """Build ``smart_locker_update.zip`` (or legacy ``locker-updates/``) and copy to ``--dest``.
 
     Args:
         argv: CLI arguments without the program name.
 
     Returns:
-        Process exit code (0 on success even when wheels are missing).
+        Process exit code (0 on success).
     """
     parser = argparse.ArgumentParser(
         description=(
-            "Copy needed smart_locker files into locker-updates/ and onto a USB stick."
+            "Build smart_locker_update.zip (or legacy locker-updates/) and copy it onto a USB stick."
         )
     )
     parser.add_argument(
         "--dest",
-        help="USB drive or folder (payload written to <dest>/locker-updates).",
+        help="USB drive, shared folder, or .zip file path.",
     )
     parser.add_argument(
         "--repo",
         default=str(REPO_ROOT),
         help="Repository root (default: this checkout).",
     )
+    parser.add_argument(
+        "--output",
+        help="Output .zip path (default: <repo>/smart_locker_update.zip).",
+    )
+    parser.add_argument(
+        "--with-deps",
+        action="store_true",
+        help="Include deploy/wheelhouse/*.whl and deploy/system-packages/*.deb in the archive.",
+    )
+    parser.add_argument(
+        "--legacy-tree",
+        action="store_true",
+        help="Write the legacy unpacked locker-updates/ directory instead of smart_locker_update.zip.",
+    )
     args = parser.parse_args(argv)
     repo = Path(args.repo).resolve()
+
+    if not args.legacy_tree:
+        output_path = Path(args.output).expanduser().resolve() if args.output else None
+        built_zip = build_update_zip(repo, output_path, with_deps=args.with_deps)
+        print(f"Wrote {built_zip}")
+        dest = _resolve_zip_dest(args.dest)
+        if dest is not None:
+            if dest.resolve() != built_zip.resolve():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(built_zip, dest)
+            print(f"Wrote {dest}")
+        return 0
 
     local = repo / PAYLOAD_DIRNAME
     if local.exists():

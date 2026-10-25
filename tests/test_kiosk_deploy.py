@@ -48,6 +48,8 @@ HOME_PATH_MARKERS = (
 # Shell fragments that write, chown, or delete something.
 HOME_MUTATION_TOKENS = (
     "cat >",
+    ">> ",
+    "> ",
     "tee ",
     "chown ",
     "chmod ",
