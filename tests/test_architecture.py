@@ -324,6 +324,30 @@ class TestRepositoryStaticAnalyzer:
         """Deploy files use LF and .env templates document all settings.py vars."""
         assert lint_repo.check_deploy_and_env_templates(REPO_ROOT) == []
 
+    def test_env_template_check_catches_missing_env_int_or_unanchored_var(
+        self, tmp_path
+    ):
+        """check_deploy_and_env_templates checks _env_int vars and anchored KEY= lines."""
+        (tmp_path / "config").mkdir()
+        (tmp_path / "deploy").mkdir()
+        (tmp_path / "config" / "settings.py").write_text(
+            'A = os.getenv("SMART_LOCKER_FOO", "1")\n'
+            'B = _env_int("SMART_LOCKER_BAR", 5, minimum=1)\n',
+            encoding="utf-8",
+        )
+        # Mentioning SMART_LOCKER_BAR only in prose (not ^#?\s*KEY=) must fail.
+        (tmp_path / ".env.example").write_text(
+            "SMART_LOCKER_FOO=1\n# See SMART_LOCKER_BAR in docs\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "deploy" / ".env.pi.example").write_bytes(
+            b"SMART_LOCKER_FOO=1\n# SMART_LOCKER_BAR=5\n"
+        )
+        errs = lint_repo.check_deploy_and_env_templates(tmp_path)
+        assert errs == [
+            "config/settings.py variable SMART_LOCKER_BAR missing from .env.example"
+        ]
+
     def test_cli_main_returns_zero(self):
         """python -m scripts.lint_repo exits 0 on the clean repository."""
         assert lint_repo.main() == 0

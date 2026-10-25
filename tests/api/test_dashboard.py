@@ -555,8 +555,8 @@ class TestDashboardOwnerEditApi:
         # The admin overlay badges cardless users; card/tag binding happens only on the kiosk.
         assert "user-card-badge" in overlay
         assert "Pending Card" in overlay
-        assert "data-bind-user-name" not in overlay
-        assert "data-bind-pm" not in overlay
+        assert "data-bind-user-name" not in src
+        assert "data-bind-pm" not in src
 
 
 class TestDashboardSlotEditApi:

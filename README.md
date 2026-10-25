@@ -281,11 +281,11 @@ Overlays: **device detail** (photo, PM, type, serial, confirm), **return slot** 
 A dashboard is served at **`/dashboard`**. All `/api/dashboard/*` endpoints are public — catalog GETs, owner POST, bind/unbind, user rename, and the users/transactions/owners reads. The overlay is a client UI reveal, not authorization.
 Three tabs:
 
-- **Inventory** — live `device-list.xlsx` (full catalog). Search and sort. Click owner to change it (confirm) for PMs that are **not** in the locker. Share down shows an error here only.
-- **Locker** — SQLite devices registered into a slot (status, borrower, slot, Tagged / No tag). Owner is set at the kiosk (borrow/return), not here.
+- **Inventory** — live `device-list.xlsx` (full catalog). Search and sort. Click owner to change it (confirm) for PMs that are **not** in the locker (locker PM rows are read-only here). Share down shows an error here only.
+- **Locker** — SQLite devices registered into a slot (status, borrower, slot, Tagged / No tag — read-only on the main tab; slot and borrower are editable in the 5-tap Admin overlay or Kiosk Admin).
 - **Display** — what the kiosk is showing right now, plus the signed-in user. View only.
 
-Tap the header clock **5× within 8 s** (same gesture as the kiosk) to reveal registered users — each row has a **Rename** action — the last 500 transactions, and NFC **Unbind** / **Bind** / **Replace tag**. Arm-bind waits for the sticker on the ACR1252U; the dashboard does not start a kiosk admin session.
+Tap the header clock **5× within 8 s** (same gesture as the kiosk) to reveal registered users (**Rename**, **Role**, **Deactivate** / **Reactivate**, and **Delete**), the last 500 transactions (**PM Number** column + live search filter), and Locker Devices (**Unbind**, **Slot**, **Owner** with **Return to Locker (Available)**, and **Delete Device**). Card and NFC sticker binding are performed at the touch-screen kiosk (**Register User** / self-service **Register your card** and **Register Device**); the dashboard does not start a kiosk admin session.
 
 Colleagues can double-click `dashboard.url` on the locker share if the Pi is configured with `SMART_LOCKER_PUBLIC_URL` and `SMART_LOCKER_DASHBOARD_SHARE_PATH` (startup writes that file). The live page is still `GET /dashboard`.
 

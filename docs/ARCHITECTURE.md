@@ -88,7 +88,7 @@ The system uses a split-ownership model between local SQLite (`smart_locker.db` 
    - `AVAILABLE` (or non-borrowed) writes `SMART_LOCKER_IN_LOCKER_TOKEN` (default `Locker`); `BORROWED` writes the borrower's `display_name`; deleting an available device clears `Location` to `""` (persisted in `pending_cleared_pms.json` if the SMB share is temporarily unreachable).
 3. **Owner Editing Across Kiosk & Dashboard**:
    - **Non-locker PMs** (on Dashboard **Inventory**): `owner_edit.py` writes directly to the Excel `Location` column.
-   - **Locker PMs** (on Dashboard **Inventory**, **Locker**, 5-tap Admin, or Kiosk **Register Device**): updates SQLite first (`LockerService`) and mirrors the change to Excel via `location_writeback.py`. Assigning a device to a name without an enrolled card auto-creates a cardless `User` (`uid_hmac=None`, `encrypted_card_uid=None`, shown as `Pending Card`) who claims that row when they later register or bind a card.
+   - **Locker PMs** (in the Dashboard 5-tap Admin overlay via **Owner** or Kiosk **Register Device**; read-only on the main **Inventory** and **Locker** tabs): updates SQLite first (`LockerService`) and mirrors the change to Excel via `location_writeback.py`. Assigning a device to a name without an enrolled card auto-creates a cardless `User` (`uid_hmac=None`, `encrypted_card_uid=None`, shown as `Pending Card`) who claims that row when they later self-register or are registered at the kiosk.
 
 ---
 
@@ -112,9 +112,10 @@ Every card/sticker tap on the ACR1252U (or `POST /api/dev/tap`) is classified by
 - `TransactionLog` stores `user_name_snapshot`, `device_pm_snapshot`, and `device_name_snapshot` alongside nullable `user_id` and `device_id` (`ON DELETE SET NULL`).
 - Deleting a user (`DELETE /api/dashboard/users/{id}`) or deleting a device (`DELETE /api/admin/devices/{id}/delete`, `DELETE /api/dashboard/devices/{id}/delete`) never orphans or erases historical borrow/return rows.
 
-### C. Offline Browser-to-Pi Clock Sync (`time_sync.py`)
-- Because the Pi runs offline without an hardware RTC, opening `/dashboard` (and every 15 minutes) sends `POST /api/system/time-sync` with the browser's `epoch_ms`.
-- If drift exceeds `5 s` and does not rewind behind the trustworthy `TransactionLog` audit floor, the backend sets the Pi OS clock via `sudo -n /usr/bin/date -u -s @<epoch>` (or maintains an in-memory UTC offset on dev hosts) and broadcasts `device_updated` so calibration badges update immediately.
+### C. Offline Browser-to-Pi Clock Sync & LAN Trust Model (`time_sync.py`, [ADR 0008](adr/0008-dashboard-auth-model.md))
+- Every `/api/dashboard/*` endpoint, `GET /api/registrants` (`admin_names`), and `POST /api/system/time-sync` are public on the trusted locker LAN ([ADR 0008](adr/0008-dashboard-auth-model.md)), while kiosk session mutations, SSE (`/api/events`), and power/update actions remain loopback-only (`require_loopback` / `require_session`).
+- Because the Pi runs offline without a hardware RTC, opening `/dashboard` (and every 15 minutes or on tab focus) sends `POST /api/system/time-sync` with the browser's `epoch_ms` (`2025-01-01..2100-01-01`). If drift exceeds `5 s` and does not rewind behind the trustworthy `TransactionLog` audit floor (rows stamped at or before the current clock, snapshotted before the last accepted forward jump and retired only on a genuine correction to the pre-jump baseline), the backend sets the Pi OS clock via `sudo -n /usr/bin/date -u -s @<epoch>` (or maintains an in-memory UTC offset on dev hosts) and broadcasts `device_updated` so calibration badges update immediately.
+- On a chain opened within 6 h of boot (`LAN_CATCH_UP_BOOT_WINDOW_SECONDS`), an applied sync within 1 h (`LAN_REANCHOR_MAX_SKEW_SECONDS`) re-anchors the baseline only (`maybe_reanchor_lan_forward_floor`, up to 30 days past the floor via `LAN_CATCH_UP_MAX_OUTAGE_SECONDS`): by arrival order, a slow PC or forward-only polls keep the pre-power-off floor open until a rewind lands at or below the baseline (200), dead-band polls never re-anchor or retire (200), and only a fast PC followed by a truthful PC retires the chain before a backdate (403); once a backdate is accepted, the next truthful forward poll snapshots at the backdated cutoff and the backdate / truthful-poll loop repeats until `sudo systemctl restart smart-locker` runs with the clock back at real time (see [ADR 0008](adr/0008-dashboard-auth-model.md) for the full decision and residual-risk table).
 
 ---
 

@@ -1073,35 +1073,6 @@ function renderAdminTransactions() {
 
 
 /**
- * Arm a 60s bind window on the Pi; the sticker must be tapped at the kiosk.
- *
- * @param {string} pm - Locker PM number.
- */
-async function armBind(pm) {
-  const status = document.getElementById('admin-tag-status');
-  if (status) status.textContent = '';
-  try {
-    const res = await fetch('/api/dashboard/bind-tag', {
-      method: 'POST',
-      headers: dashboardJsonHeaders(),
-      body: JSON.stringify({ pm_number: pm }),
-    });
-    let detail = 'Could not arm bind.';
-    try {
-      const body = await res.json();
-      if (body && body.message) detail = String(body.message);
-      else if (body && body.detail) detail = String(body.detail);
-    } catch (_) { /* keep default */ }
-    if (status) status.textContent = res.ok
-      ? `${detail} (${pm})`
-      : detail;
-  } catch (_) {
-    if (status) status.textContent = 'Could not arm bind.';
-  }
-}
-
-
-/**
  * Clear the sticker HMAC for one locker PM.
  *
  * @param {string} pm - Locker PM number.
@@ -1406,92 +1377,6 @@ async function deleteDevicePermanently(deviceId, pm, name, btn, borrower) {
 }
 
 
-/** Poll timer for a dashboard-armed user card enrollment window. */
-let userBindPollTimer = 0;
-
-
-/**
- * Arm a 60s card-enrollment window for a cardless ("Pending Card") user.
- * The work card must be tapped on the locker reader within the window; the
- * tap claims the existing cardless user row. Status polls until the window
- * resolves so the outcome is visible without leaving the overlay.
- *
- * @param {string} displayName - Display name of the cardless user.
- * @param {number|null} [userId] - User id, when known (used to reactivate).
- * @param {boolean} [isActive] - False when the row is soft-deactivated.
- * @returns {Promise<void>}
- */
-async function armUserCardBind(displayName, userId, isActive) {
-  const status = document.getElementById('admin-users-status');
-  if (!displayName) return;
-  clearTimeout(userBindPollTimer);
-  if (status) status.textContent = '';
-  try {
-    // A soft-deactivated cardless row must be active before registration.
-    if (userId != null && isActive === false) {
-      const reactivateRes = await fetch(`/api/dashboard/users/${userId}/reactivate`, { method: 'POST' });
-      if (!reactivateRes.ok) {
-        let detail = 'Could not reactivate user.';
-        try {
-          const body = await reactivateRes.json();
-          if (body && body.detail) detail = String(body.detail);
-        } catch (_) { /* keep default */ }
-        if (status) status.textContent = detail;
-        return;
-      }
-    }
-    const res = await fetch('/api/dashboard/users/register', {
-      method: 'POST',
-      headers: dashboardJsonHeaders(),
-      body: JSON.stringify({ display_name: displayName }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (status) status.textContent = String(body.detail || 'Could not arm card binding.');
-      return;
-    }
-    if (status) {
-      status.textContent = `Tap ${displayName}'s card on the locker reader within ${body.expires_in || 60}s.`;
-    }
-    pollUserCardBind(String(body.enrollment_id || ''), displayName);
-  } catch (_) {
-    if (status) status.textContent = 'Could not arm card binding.';
-  }
-}
-
-
-/**
- * Poll a dashboard-armed enrollment window until it leaves 'pending'.
- * Stops when the overlay closes or the token is gone.
- *
- * @param {string} token - enrollment_id returned by the arm POST.
- * @param {string} displayName - Name being enrolled (for status text).
- * @returns {Promise<void>}
- */
-async function pollUserCardBind(token, displayName) {
-  if (!token) return;
-  const overlay = document.getElementById('admin-overlay');
-  if (overlay && overlay.hidden) return;
-  const status = document.getElementById('admin-users-status');
-  try {
-    const res = await fetch(`/api/dashboard/users/register/${token}`);
-    if (res.status === 404) return;
-    if (!res.ok) return;
-    const body = await res.json().catch(() => ({}));
-    if (body.state === 'pending') {
-      userBindPollTimer = setTimeout(() => pollUserCardBind(token, displayName), 2000);
-      return;
-    }
-    if (body.state === 'success') {
-      if (status) status.textContent = `Card enrolled for ${displayName}.`;
-      await Promise.all([fetchAdminTables(), fetchOwners()]);
-      return;
-    }
-    if (status && body.message) status.textContent = String(body.message);
-  } catch (_) { /* keep the arm message */ }
-}
-
-
 /* ── Event wiring ─────────────────────────────────────────────────────────── */
 
 /**
@@ -1551,8 +1436,6 @@ function initEvents() {
         current: slotOpen.dataset.slotCurrent ? Number(slotOpen.dataset.slotCurrent) : null,
       });
     }
-    const bindBtn = e.target.closest('[data-bind-pm]');
-    if (bindBtn) armBind(bindBtn.dataset.bindPm || '');
     const unbindBtn = e.target.closest('[data-unbind-pm]');
     if (unbindBtn) unbindTag(unbindBtn.dataset.unbindPm || '');
     const renameBtn = e.target.closest('[data-rename-id]');
@@ -1582,10 +1465,6 @@ function initEvents() {
         deleteDeviceBtn.dataset.deleteDeviceBorrower || ''
       );
     }
-    const bindUserBtn = e.target.closest('[data-bind-user-name]');
-    if (bindUserBtn) armUserCardBind(bindUserBtn.dataset.bindUserName || '',
-                                     bindUserBtn.dataset.bindUserId ? Number(bindUserBtn.dataset.bindUserId) : null,
-                                     bindUserBtn.dataset.bindUserActive !== '0');
   });
 
   const cancel = document.getElementById('owner-cancel');

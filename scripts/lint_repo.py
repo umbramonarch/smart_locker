@@ -374,19 +374,22 @@ def check_deploy_and_env_templates(repo_root: Path = REPO_ROOT) -> list[str]:
 
     settings_text = (repo_root / "config" / "settings.py").read_text(encoding="utf-8")
     env_vars = set(
-        re.findall(r"""os\.getenv\(\s*['"](SMART_LOCKER_[A-Z0-9_]+)['"]""", settings_text)
+        re.findall(
+            r"""(?:os\.getenv|_env_\w+)\(\s*['"](SMART_LOCKER_[A-Z0-9_]+)['"]""",
+            settings_text,
+        )
     )
     # Dev-only or internal test vars not meant for Pi production template
     pi_optional_vars = {"SMART_LOCKER_FAKE_READER", "SMART_LOCKER_FAKE_DEFAULT_UID"}
 
     env_example = (repo_root / ".env.example").read_text(encoding="utf-8")
     for var in sorted(env_vars):
-        if var not in env_example:
+        if not re.search(rf"(?m)^#?\s*{re.escape(var)}=", env_example):
             errors.append(f"config/settings.py variable {var} missing from .env.example")
 
     pi_example = (deploy_dir / ".env.pi.example").read_text(encoding="utf-8")
     for var in sorted(env_vars - pi_optional_vars):
-        if var not in pi_example:
+        if not re.search(rf"(?m)^#?\s*{re.escape(var)}=", pi_example):
             errors.append(
                 f"config/settings.py variable {var} missing from deploy/.env.pi.example"
             )
