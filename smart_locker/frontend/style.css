@@ -2224,14 +2224,28 @@ body::after {
   background: var(--surface-3);
   color: var(--text-muted);
 }
-.bind-row-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+/* Row action toolbar: right-aligned, uniform-height buttons that wrap
+   group-by-group instead of clipping when the panel is narrow. */
+.bind-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
 .bind-row-actions button {
   font-family: var(--font-display);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 0.45rem 0.7rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+  padding: 0 0.7rem;
+  line-height: 1;
+  white-space: nowrap;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-2);

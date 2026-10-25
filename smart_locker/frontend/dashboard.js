@@ -966,10 +966,16 @@ function renderAdminOverlay() {
         <td>${esc(u.registered_at)}</td>
         <td>
           <div class="admin-user-actions">
-            ${bindCard}
-            <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
-            ${activeToggle}
-            <button type="button" class="admin-tag-btn admin-user-delete" data-delete-user-id="${u.id}" data-delete-user-name="${esc(u.display_name)}">Delete</button>
+            <div class="admin-action-group">
+              ${bindCard}
+              <button type="button" class="admin-tag-btn" data-rename-id="${u.id}" data-rename-name="${esc(u.display_name)}">Rename</button>
+            </div>
+            <div class="admin-action-group">
+              ${activeToggle}
+            </div>
+            <div class="admin-action-group admin-action-danger">
+              <button type="button" class="admin-tag-btn admin-user-delete" data-delete-user-id="${u.id}" data-delete-user-name="${esc(u.display_name)}">Delete</button>
+            </div>
           </div>
         </td>
       </tr>
@@ -992,6 +998,9 @@ function renderAdminOverlay() {
     const deleteAction = d.id != null
       ? `<button type="button" class="admin-tag-btn admin-device-delete" data-delete-device-id="${esc(String(d.id))}" data-delete-device-pm="${esc(d.pm_number)}" data-delete-device-name="${esc(d.name)}" data-delete-device-borrower="${esc(d.borrower_name || '')}">Delete Device</button>`
       : '';
+    const deleteGroup = deleteAction
+      ? `<div class="admin-action-group admin-action-danger">${deleteAction}</div>`
+      : '';
     return `
       <tr>
         <td>${slotCell(d)}</td>
@@ -999,11 +1008,17 @@ function renderAdminOverlay() {
         <td>${esc(d.name)}</td>
         <td>${tagged ? 'Tagged' : 'No tag'}</td>
         <td>
-          <button type="button" class="admin-tag-btn admin-tag-bind" data-bind-pm="${esc(d.pm_number)}">${bindLabel}</button>
-          ${unbind}
-          ${slotAction}
-          ${ownerAction}
-          ${deleteAction}
+          <div class="admin-row-actions">
+            <div class="admin-action-group">
+              <button type="button" class="admin-tag-btn admin-tag-bind" data-bind-pm="${esc(d.pm_number)}">${bindLabel}</button>
+              ${unbind}
+            </div>
+            <div class="admin-action-group">
+              ${slotAction}
+              ${ownerAction}
+            </div>
+            ${deleteGroup}
+          </div>
         </td>
       </tr>
     `;
