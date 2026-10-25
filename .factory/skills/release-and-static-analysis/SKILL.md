@@ -42,7 +42,7 @@ Whenever a bug or review finding recurs:
 ### Version Source of Truth
 - `smart_locker/__init__.py` (`__version__ = "X.Y.Z"`) is the canonical release version in code.
 - `smart_locker/api/server.py` passes `__version__` to `FastAPI(..., version=__version__)`, which populates `info.version` in `docs/openapi.json`.
-- `CHANGELOG.md` top release heading (`## [X.Y.Z] — YYYY-MM-DD`), `README.md` (`## Status`: ``tagged `vX.Y.Z` ``), and the highest Git tag (`vX.Y.Z`) must all match `smart_locker.__version__`.
+- `CHANGELOG.md` top release heading (`## [X.Y.Z] — YYYY-MM-DD`), `README.md` (`## Status`: ``tagged `vX.Y.Z` ``), and the highest Git tag (`vX.Y.Z`, or the immediate prior release tag while preparing `chore/release-vX.Y.Z` before tagging `main`) must all match `smart_locker.__version__`. Strict `GITHUB_REF_NAME == v{__version__}` and `git describe --exact-match` equality is enforced in `.github/workflows/release.yml`.
 - Never use hyphen pre-release tags (`v0.3.0-rc.1`), because GNU `sort -V` in `deploy/install/update.sh` sorts `v0.3.0` *before* `v0.3.0-rc.1` and would refuse the final release zip on a Pi running the RC.
 
 ### Release Checklist

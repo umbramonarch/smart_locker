@@ -444,8 +444,9 @@ def check_version_and_release_metadata(repo_root: Path = REPO_ROOT) -> list[str]
       3. ``CHANGELOG.md`` top dated release heading ``## [X.Y.Z]`` equals ``__version__``.
       4. ``README.md`` ``## Status`` references ``tagged `v{__version__}```.
       5. All git tags match ``^v\\d+\\.\\d+\\.\\d+$`` (no ``-rc``/``-alpha`` tags that
-         invert GNU ``sort -V`` ordering in ``deploy/install/update.sh``), and the
-         highest tag equals ``v{__version__}``.
+         invert GNU ``sort -V`` ordering in ``deploy/install/update.sh``), and
+         ``v{__version__}`` either equals the highest tag or is one SemVer release
+         ahead with a matching ``CHANGELOG.md`` ``## [X.Y.Z]`` heading.
     """
     errors: list[str] = []
     init_path = repo_root / "smart_locker" / "__init__.py"
@@ -479,6 +480,7 @@ def check_version_and_release_metadata(repo_root: Path = REPO_ROOT) -> list[str]
             )
 
     changelog_path = repo_root / "CHANGELOG.md"
+    rel_headers: list[str] = []
     if changelog_path.is_file():
         cl_text = changelog_path.read_text(encoding="utf-8")
         rel_headers = re.findall(r"(?m)^## \[(\d+\.\d+\.\d+)\]", cl_text)
@@ -515,11 +517,21 @@ def check_version_and_release_metadata(repo_root: Path = REPO_ROOT) -> list[str]
                 valid_tags,
                 key=lambda t: tuple(int(part) for part in t[1:].split(".")),
             )
-            if highest_tag != f"v{version}":
+            highest_ver = tuple(int(part) for part in highest_tag[1:].split("."))
+            cur_ver = tuple(int(part) for part in version.split("."))
+            next_releases = {
+                (highest_ver[0], highest_ver[1], highest_ver[2] + 1),
+                (highest_ver[0], highest_ver[1] + 1, 0),
+                (highest_ver[0] + 1, 0, 0),
+            }
+            has_matching_changelog = bool(rel_headers and rel_headers[0] == version)
+            is_valid_ahead = cur_ver in next_releases and has_matching_changelog
+            if cur_ver != highest_ver and not is_valid_ahead:
                 errors.append(
                     f"Highest git tag {highest_tag!r} does not match "
                     f"smart_locker.__version__='v{version}' "
-                    "(update smart_locker/__init__.py, CHANGELOG.md, README.md, and docs/openapi.json)"
+                    "(must equal highest tag or be one release ahead with a matching "
+                    f"CHANGELOG.md '## [{version}]' heading)"
                 )
 
     return errors
@@ -607,7 +619,10 @@ def check_frontend_data_action_parity(repo_root: Path = REPO_ROOT) -> list[str]:
         js_text = js_path.read_text(encoding="utf-8")
         combined = js_text + "\n" + html_path.read_text(encoding="utf-8")
         for attr in sorted(set(closest_re.findall(js_text))):
-            if len(re.findall(re.escape(attr), combined)) < 2:
+            render_re = re.compile(
+                rf"(?:(?<!\[)\b{re.escape(attr)}\s*=|setAttribute\(\s*['\"]{re.escape(attr)}['\"])"
+            )
+            if not render_re.search(combined):
                 errors.append(
                     f"smart_locker/frontend/{js_name} delegates on '[{attr}]' "
                     f"but '{attr}' is never rendered in {js_name} or {html_name} "

@@ -384,6 +384,50 @@ class TestRepositoryStaticAnalyzer:
         assert any("v0.2.0-rc1" in e for e in errs)
         assert any("Highest git tag 'v0.1.0'" in e for e in errs)
 
+    def test_version_check_allows_one_release_ahead_on_release_branch(self, tmp_path):
+        """check_version_and_release_metadata allows bumping to next release before tagging."""
+        (tmp_path / "smart_locker").mkdir()
+        (tmp_path / "docs").mkdir()
+        (tmp_path / ".git" / "refs" / "tags").mkdir(parents=True)
+        (tmp_path / "smart_locker" / "__init__.py").write_text(
+            '__version__ = "0.3.0"\n', encoding="utf-8"
+        )
+        (tmp_path / "docs" / "openapi.json").write_text(
+            json.dumps({"info": {"version": "0.3.0"}}), encoding="utf-8"
+        )
+        (tmp_path / "CHANGELOG.md").write_text(
+            "## [Unreleased]\n\n## [0.3.0] — 2026-10-25\n\n## [0.2.0] — 2026-09-01\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "README.md").write_text(
+            "tagged `v0.3.0` (2026-10-25)\n", encoding="utf-8"
+        )
+        (tmp_path / ".git" / "refs" / "tags" / "v0.1.0").write_text(
+            "abc\n", encoding="utf-8"
+        )
+        (tmp_path / ".git" / "refs" / "tags" / "v0.2.0").write_text(
+            "def\n", encoding="utf-8"
+        )
+
+        assert lint_repo.check_version_and_release_metadata(tmp_path) == []
+
+        # Skipping a version (e.g. 0.4.0 when highest tag is v0.2.0) is still rejected
+        (tmp_path / "smart_locker" / "__init__.py").write_text(
+            '__version__ = "0.4.0"\n', encoding="utf-8"
+        )
+        (tmp_path / "docs" / "openapi.json").write_text(
+            json.dumps({"info": {"version": "0.4.0"}}), encoding="utf-8"
+        )
+        (tmp_path / "CHANGELOG.md").write_text(
+            "## [0.4.0] — 2026-10-25\n", encoding="utf-8"
+        )
+        (tmp_path / "README.md").write_text(
+            "tagged `v0.4.0` (2026-10-25)\n", encoding="utf-8"
+        )
+        errs = lint_repo.check_version_and_release_metadata(tmp_path)
+        assert len(errs) == 1
+        assert "Highest git tag 'v0.2.0'" in errs[0]
+
     def test_internal_doc_and_adr_links_resolve(self):
         """Every relative Markdown link and Python ADR reference resolves on disk."""
         assert lint_repo.check_internal_doc_and_adr_links(REPO_ROOT) == []
@@ -419,7 +463,8 @@ class TestRepositoryStaticAnalyzer:
         fe.mkdir(parents=True)
         (fe / "index.html").write_text("<div data-live='1'></div>", encoding="utf-8")
         (fe / "app.js").write_text(
-            "el.closest('[data-live]'); el.closest('[data-dead-btn]');\n",
+            "// Mentioning data-dead-btn in a comment or duplicate selector is not rendering\n"
+            "el.closest('[data-live]'); el.closest('[data-dead-btn]'); el.closest('[data-dead-btn]');\n",
             encoding="utf-8",
         )
         (fe / "dashboard.html").write_text("", encoding="utf-8")
