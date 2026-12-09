@@ -1,14 +1,14 @@
 # pyscard has no prebuilt Linux aarch64 wheel on PyPI — on the Pi it's installed via
 # apt/dpkg (python3-pyscard) instead, see deploy/system-packages/README.md. This pin
 # still applies for Windows/macOS dev machines, where pip installs it normally.
-pyscard==2.3.1
-cryptography==50.0.0
-SQLAlchemy==2.1.1
-python-dotenv==1.2.3
+pyscard==2.3.2
+cryptography==51.0.0
+SQLAlchemy==2.1.9
+python-dotenv==1.2.4
 openpyxl==3.1.5
-fastapi==0.141.1
-uvicorn[standard]==0.54.0
-pytest==9.1.1
-httpx==0.28.1
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pytest==9.2.0
+httpx==0.29.0
 apscheduler==3.11.3
-watchdog==6.0.0
+watchdog==7.1.1
